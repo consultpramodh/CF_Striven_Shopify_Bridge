@@ -88,9 +88,9 @@ function processOrder_(t, r, data) {
   const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
   let shippingNote = '';
   if (shipping > 0) {
-    const shipItem = data.itemsById[CONFIG.SHIPPING_ITEM_ID];
+    const shipItem = shippingItem_(data);
     if (!CONFIG.SHIPPING_ITEM_ID) missing.push('shipping ' + shipping.toFixed(2) + ' (set CONFIG.SHIPPING_ITEM_ID)');
-    else if (!shipItem) missing.push('shipping item Id ' + CONFIG.SHIPPING_ITEM_ID + ' not found in Striven items');
+    else if (!shipItem) missing.push('shipping item Id ' + CONFIG.SHIPPING_ITEM_ID + ' not found in Striven');
     else {
       lines.push({ itemId: CONFIG.SHIPPING_ITEM_ID, description: 'Shipping', qty: 1, price: shipping });
       shippingNote = ', incl. shipping ' + shipping.toFixed(2) + ' on item ' + CONFIG.SHIPPING_ITEM_ID + ' "' + shipItem.name.trim() + '"';
@@ -127,6 +127,25 @@ function processOrder_(t, r, data) {
     try { shopify_('mutation($id: ID!, $t: [String!]!) { tagsAdd(id: $id, tags: $t) { userErrors { message } } }', { id: o.id, t: ['striven-so-' + soNumber] }); }
     catch (e) { log_('Could not tag ' + o.name + ' (needs write_orders scope): ' + e.message); }
   }
+}
+
+
+/**
+ * The shipping item. Service items are often left out of the Striven items report,
+ * so when it is not in the tab, ask Striven for it directly (read-only, once per run).
+ */
+function shippingItem_(data) {
+  const id = CONFIG.SHIPPING_ITEM_ID;
+  if (!id) return null;
+  if (data.itemsById[id]) return data.itemsById[id];
+  if (data.shippingLookupDone) return null;
+  data.shippingLookupDone = true;
+  try {
+    const it = striven_('get', '/v1/items/' + id);
+    const liveId = Number(it && (it.id || it.Id));
+    if (liveId === id) data.itemsById[id] = { id: id, name: String(it.name || it.Name || it.itemName || 'Item ' + id) };
+  } catch (e) { log_('Shipping item ' + id + ' lookup: ' + e.message); }
+  return data.itemsById[id] || null;
 }
 
 

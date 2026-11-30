@@ -75,6 +75,7 @@ function shopifyApi({ query, variables: v }) {
 }
 function strivenApi(method, url, body) {
   if (url.startsWith('https://report.')) { const i = Number(url.match(/pageindex=(\d+)/)[1]); return res(200, striven.reportPages[i]); }
+  if (method === 'get' && /\/v1\/items\/\d+$/.test(url)) { const id = Number(url.split('/').pop()); return id === 1 ? res(200, { id: 1, name: 'Delivery Charge' }) : res(404, 'not found'); }
   if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
   if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(striven.next++) }); }
   throw Error('unmocked Striven ' + method + ' ' + url);
@@ -254,7 +255,10 @@ test('Shipping uses the Striven item Id (even with a blank Item Number) and name
   assert.match(rows('Orders')[0].Message, /shipping 75.00 \(set CONFIG.SHIPPING_ITEM_ID\)/);
   ctx.CONFIG.SHIPPING_ITEM_ID = 12345; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.match(rows('Orders')[0].Message, /shipping item Id 12345 not found/);
+  assert.match(rows('Orders')[0].Message, /shipping item Id 12345 not found in Striven/);
+  ctx.CONFIG.SHIPPING_ITEM_ID = 1; setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /incl. shipping 75.00 on item 1 "Delivery Charge"/, 'item missing from the report tab is confirmed live');
   ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   assert.equal(rows('Orders')[0].Message, 'Would create SO with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"');
