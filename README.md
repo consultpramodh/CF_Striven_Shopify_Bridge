@@ -41,4 +41,4 @@ Every 15 minutes, newly paid Shopify orders are added to the **Orders** sheet. E
 2. In **Project Settings → Script Properties**, add the Shopify and Striven keys listed at the top of `Config.gs`.
 3. Striven data is read from the existing Striven Items, Customers and Customer Locations tabs. No report links are needed. By default `CONFIG` points at the current Shopify/Striven SYNC sheet; change `STRIVEN_DATA_SPREADSHEET_ID` to move to the Data Hub later.
 4. Reload the sheet and run **Shopify ↔ Striven → Self-test (read-only)**. Every line should be ✅. Then run **Setup**.
-5. Before setting `ORDER_MODE` to `LIVE`, run **Order Sync → Check Striven field names**. Make sure `customerPayload_` and `salesOrderPayload_` in `OrderSync.gs` use the field names your Striven account returns; they haven't been confirmed against Striven yet.
+5. Before setting `ORDER_MODE` to `LIVE`, run **Order Sync → Check Striven field names**. Make sure `customerPayload_` and `salesOrderPayload_` in `OrderSync.gs` use the field names your Striven account returns; they were confirmed against Striven on 2026-11-30.
