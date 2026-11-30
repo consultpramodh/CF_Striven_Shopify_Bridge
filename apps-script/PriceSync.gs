@@ -14,9 +14,13 @@
  *   manufacturer in "Manufacturer Sites" ({sku}, {itemnumber}, {mpn} = ManufacturePart, {upc}),
  *   reads the price, and emails where the website differs
  *   from Striven's target or Shopify's price.
+ *   Sites whose URLs are not built from the SKU (e.g. Napoleon) use "find:<link prefix> <listing or sitemap URLs>":
+ *   product links are collected from those pages ({page} = 0,1,2…) and matched to the SKU by the end of the link
+ *   (…/oakville-x4-gdix4n-1 ↔ GDIX4N-1). Links are kept in "Manufacturer Links" and re-collected weekly.
  */
 
 const MFR_SITE_HEADERS = ['Manufacturer', 'Product URL', 'Price Pattern'];
+const MFR_LINK_HEADERS = ['Manufacturer', 'URL', 'Found At'];
 const MFR_PRICE_HEADERS = ['SKU', 'Manufacturer', 'URL', 'Manufacturer Price', 'Striven Target', 'Shopify Price', 'Discrepancy', 'Checked At', 'Status'];
 const VARIANCE_HEADERS = ['SKU', 'Item Name', 'Striven Price (Effective)', 'Striven Price (Base)', 'Striven MAP', 'Shopify Price',
   'Delta (Shopify - Striven)', 'Update Shopify?', 'Target Price', 'Update Status', 'Last Attempt', 'Shopify Variant ID', 'Product'];
@@ -33,6 +37,7 @@ function checkManufacturerPrices() {
   const items = strivenItemsBySku_();
   const previous = {};
   readSheet_(SHEETS.MFR_PRICES).rows.forEach(function (r) { previous[sku_(r['SKU'])] = r; });
+  const links = { cached: readSheet_(SHEETS.MFR_LINKS).rows, built: {}, changed: false };
 
   // One row per Shopify SKU whose Striven item's manufacturer has a URL pattern.
   const rows = [];
@@ -42,11 +47,14 @@ function checkManufacturerPrices() {
     if (!site || rows.some(function (x) { return sku_(x['SKU']) === sku_(v.sku); })) return;
     const it = list[0];
     v.target = strivenTarget_(it);
-    const url = String(site['Product URL']).replace(/\{sku\}/gi, encodeURIComponent(it.sku || it.number))
+    const find = /^find:/i.test(String(site['Product URL']).trim());
+    const url = find ? findProductLink_(siteLinks_(site, links), [it.mpn, it.number, v.sku]) :
+      String(site['Product URL']).replace(/\{sku\}/gi, encodeURIComponent(it.sku || it.number))
       .replace(/\{itemnumber\}/gi, encodeURIComponent(it.number)).replace(/\{upc\}/gi, encodeURIComponent(it.upc)).replace(/\{mpn\}/gi, encodeURIComponent(it.mpn || it.number));
     const prev = previous[sku_(v.sku)];
-    const fresh = prev && prev['URL'] === url && prev['Checked At'] && Date.now() - new Date(prev['Checked At']).getTime() < CONFIG.MFR_RECHECK_DAYS * 86400000;
-    const row = fresh ? prev : { 'SKU': v.sku, 'Manufacturer': it.manufacturer, 'URL': url, pattern: site['Price Pattern'], due: true };
+    const fresh = prev && url && prev['URL'] === url && prev['Checked At'] && Date.now() - new Date(prev['Checked At']).getTime() < CONFIG.MFR_RECHECK_DAYS * 86400000;
+    const row = fresh ? prev : url ? { 'SKU': v.sku, 'Manufacturer': it.manufacturer, 'URL': url, pattern: site['Price Pattern'], due: true }
+      : { 'SKU': v.sku, 'Manufacturer': it.manufacturer, 'URL': '', 'Manufacturer Price': '', 'Checked At': new Date(), 'Status': 'Product page not found on site' };
     row['Striven Target'] = v.target === null ? '' : v.target;
     row['Shopify Price'] = money_(v.price);
     rows.push(row);
@@ -77,10 +85,84 @@ function checkManufacturerPrices() {
     if (parts.length) alerts.push(r['SKU'] + ' (' + r['Manufacturer'] + '): ' + r['Discrepancy']);
   });
   writeSheet_(SHEETS.MFR_PRICES, MFR_PRICE_HEADERS, rows);
+  if (links.changed) {
+    const keep = links.cached.filter(function (r) { return !links.built[String(r['Manufacturer']).trim().toLowerCase()]; });
+    Object.keys(links.built).forEach(function (k) { links.built[k].urls.forEach(function (u) { keep.push({ 'Manufacturer': links.built[k].name, 'URL': u, 'Found At': links.built[k].at }); }); });
+    writeSheet_(SHEETS.MFR_LINKS, MFR_LINK_HEADERS, keep);
+  }
   const found = due.filter(function (r) { return r['Status'] === 'OK'; }).length;
   log_('Manufacturer pages: ' + rows.length + ' products, ' + due.length + ' read now, ' + found + ' prices found.');
   if (alerts.length) notify_(alerts.length + ' manufacturer price discrepancy(ies)', alerts.slice(0, 200));
   return { products: rows.length, checked: due.length, found: found, discrepancies: alerts.length };
+}
+
+/**
+ * Product links for a "find:" site: from the Manufacturer Links sheet when collected in the last
+ * MFR_RECHECK_DAYS, else collected now from the listing pages / sitemaps after the link prefix.
+ */
+function siteLinks_(site, links) {
+  const name = String(site['Manufacturer']).trim(), key = name.toLowerCase();
+  if (links.built[key]) return links.built[key].urls;
+  const cached = links.cached.filter(function (r) { return String(r['Manufacturer']).trim().toLowerCase() === key && r['URL']; });
+  if (cached.length && Date.now() - new Date(cached[0]['Found At']).getTime() < CONFIG.MFR_RECHECK_DAYS * 86400000) {
+    links.built[key] = { name: name, urls: cached.map(function (r) { return String(r['URL']); }), at: cached[0]['Found At'], cachedOnly: true };
+    return links.built[key].urls;
+  }
+  const parts = String(site['Product URL']).trim().replace(/^find:/i, '').trim().split(/\s+/);
+  const prefix = parts.shift(), origin = (prefix.match(/^https?:\/\/[^\/]+/i) || [''])[0];
+  const found = {};
+  const collect = function (html) {
+    let n = 0;
+    const re = /(?:href=["']|<loc>\s*)([^"'<\s]+)/gi;
+    let m;
+    while ((m = re.exec(html))) {
+      let u = m[1].replace(/&amp;/g, '&').split(/[?#]/)[0];
+      if (u.charAt(0) === '/') u = origin + u;
+      if (u.indexOf(prefix) === 0 && /\/products?\//i.test(u) && !found[u]) { found[u] = true; n++; }
+    }
+    return n;
+  };
+  const get = function (urls) {
+    return UrlFetchApp.fetchAll(urls.map(function (u) { return { url: u, muteHttpExceptions: true, followRedirects: true, headers: { 'User-Agent': 'Mozilla/5.0 (price check)' } }; }))
+      .map(function (r) { return r.getResponseCode() === 200 ? r.getContentText() : ''; });
+  };
+  parts.forEach(function (src) {
+    if (src.indexOf('{page}') === -1) {
+      const body = get([src])[0];
+      collect(body);
+      // Sitemap index: read the child sitemaps too.
+      const kids = (body.match(/<sitemap>[\s\S]*?<loc>\s*([^<\s]+)/gi) || []).map(function (x) { return x.replace(/[\s\S]*<loc>\s*/i, ''); }).slice(0, 50);
+      if (kids.length) get(kids).forEach(collect);
+      return;
+    }
+    for (let p = 0; p < CONFIG.MFR_LIST_PAGES_MAX; p += 10) {
+      const batch = [];
+      for (let q = p; q < Math.min(p + 10, CONFIG.MFR_LIST_PAGES_MAX); q++) batch.push(src.replace(/\{page\}/g, q));
+      if (!get(batch).reduce(function (n, body) { return n + collect(body); }, 0)) break;
+    }
+  });
+  const urls = Object.keys(found);
+  links.built[key] = { name: name, urls: urls, at: new Date() };
+  links.changed = true;
+  log_(name + ': ' + urls.length + ' product links collected from ' + parts.length + ' source(s).');
+  return urls;
+}
+
+/** The product link whose last segment ends with one of the codes (exactly, else with a -<digit> revision). */
+function findProductLink_(urls, codes) {
+  const slugs = codes.map(function (c) { return String(c || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); })
+    .filter(function (c, i, a) { return c.length >= 3 && a.indexOf(c) === i; });
+  const last = function (u) { return u.replace(/\/+$/, '').split('/').pop().toLowerCase(); };
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < slugs.length; i++) {
+      const hit = urls.filter(function (u) {
+        const seg = last(u);
+        return pass === 0 ? (seg === slugs[i] || seg.slice(-slugs[i].length - 1) === '-' + slugs[i]) : new RegExp('(^|-)' + slugs[i] + '-\\d$').test(seg);
+      });
+      if (hit.length) return hit.sort(function (a, b) { return a.length - b.length; })[0];
+    }
+  }
+  return '';
 }
 
 /**

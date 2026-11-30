@@ -275,6 +275,27 @@ test('Manufacturer check builds pages from item data and only notifies', () => {
   assert.equal(calls.filter(u => !u.endsWith('graphql.json')).length, 0, 'recently read pages are not read again');
 });
 
+test('Napoleon-style "find:" site: product links collected from listings/sitemap, matched by the model code at the end', () => {
+  shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'LOG-1', 50)];
+  book['Manufacturer Sites'] = new Sheet('Manufacturer Sites', [['Manufacturer', 'Product URL', 'Price Pattern'],
+    ['Napoleon', 'find:https://napoleon.test/en/ca/ https://napoleon.test/en/ca/fireplaces/view-all?page={page} https://napoleon.test/sitemap.xml',
+      '(?:MSRP|Starting at)[^0-9$]{0,10}\\$\\s*([0-9,]+(?:\\.[0-9]{2})?)\\*?\\s*CAD']]);
+  pages['https://napoleon.test/en/ca/fireplaces/view-all?page=0'] = '<a href="/en/ca/fireplaces/products/gas-fireplaces/ascent-46-nz-100">A</a><a href="/en/us/fireplaces/products/gas-fireplaces/ascent-46-nz-100">US</a>';
+  pages['https://napoleon.test/en/ca/fireplaces/view-all?page=1'] = '<a href="/en/ca/fireplaces/products/gas-fireplaces/ascent-46-nz-100">again</a>';
+  pages['https://napoleon.test/sitemap.xml'] = '<sitemapindex><sitemap><loc>https://napoleon.test/sm-1.xml</loc></sitemap></sitemapindex>';
+  pages['https://napoleon.test/sm-1.xml'] = '<urlset><url><loc>https://napoleon.test/en/ca/barbecues/products/accessories/log-set-log-1-2</loc></url></urlset>';
+  pages['https://napoleon.test/en/ca/fireplaces/products/gas-fireplaces/ascent-46-nz-100'] = '<div>Accessory MSRP$2,649USD</div><div>Starting at $3,299*CAD</div>';
+  pages['https://napoleon.test/en/ca/barbecues/products/accessories/log-set-log-1-2'] = '<div>MSRP $ 55.00 CAD</div>';
+  calls = [];
+  ctx.checkManufacturerPrices();
+  assert.deepEqual(rows('Manufacturer Prices').map(x => [x.SKU, x.URL.replace('https://napoleon.test', ''), x['Manufacturer Price'], x.Status]),
+    [['FP-100', '/en/ca/fireplaces/products/gas-fireplaces/ascent-46-nz-100', 3299, 'OK'], ['LOG-1', '/en/ca/barbecues/products/accessories/log-set-log-1-2', 55, 'OK']]);
+  assert.equal(rows('Manufacturer Links').length, 2, 'links kept for the week (US link ignored)');
+  calls = []; delete book['Manufacturer Prices'];
+  ctx.checkManufacturerPrices();
+  assert.equal(calls.filter(u => /view-all|sitemap|sm-1/.test(u)).length, 0, 'listings not re-read within the week');
+});
+
 /* ================= Feature 2: order sync ================= */
 let seq = 0;
 function order(o = {}) {

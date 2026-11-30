@@ -42,6 +42,7 @@ const CONFIG = {
   PRICE_TOLERANCE: 0.01,             // Shopify is raised only when more than this below Striven
   MFR_RECHECK_DAYS: 7,               // re-read a manufacturer page after this many days
   MFR_PAGES_PER_RUN: 80,
+  MFR_LIST_PAGES_MAX: 60,            // "find:" sites: most listing pages read per source (page=0,1,2… until no new products)
   MAX_PRICE_PUSHES_PER_RUN: 50,
 
   // Feature 2 — order sync
@@ -73,6 +74,7 @@ const CONFIG = {
 const SHEETS = {
   MFR_SITES: 'Manufacturer Sites',
   MFR_PRICES: 'Manufacturer Prices',
+  MFR_LINKS: 'Manufacturer Links',
   NEW_CUSTOMERS: 'Created Customers',
   VARIANCE: 'Variance',
   ORDERS: 'Orders',
