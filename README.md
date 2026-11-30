@@ -46,3 +46,15 @@ Every hour, newly paid Shopify orders are added to the **Orders** sheet. Each on
 3. Striven data is read from the existing Striven Items, Customers and Customer Locations tabs. No report links are needed. By default `CONFIG` points at the current Shopify/Striven SYNC sheet; change `STRIVEN_DATA_SPREADSHEET_ID` to move to the Data Hub later.
 4. Reload the sheet and run **Shopify ↔ Striven → Self-test (read-only)**. Every line should be ✅. Then run **Setup**.
 5. Before setting `ORDER_MODE` to `LIVE`, run **Order Sync → Check Striven field names**. Make sure `customerPayload_` and `salesOrderPayload_` in `OrderSync.gs` use the field names your Striven account returns; they were confirmed against Striven on 2026-11-30.
+
+### Manufacturer Sites: starter rows
+
+These came from searching the manufacturers' own Canadian sites (2026-11-30). The Manufacturer cell must match the Striven **Manufacturer** column exactly. `{mpn}` is Striven's ManufacturePart (falls back to the Item Number). After **Check manufacturer websites** runs, **Manufacturer Prices → Status** shows which rows work: `OK`, `No price found on page` or `Page error`.
+
+| Manufacturer | Product URL | Price Pattern | Notes |
+|---|---|---|---|
+| GOZNEY INC - US | `https://ca.gozney.com/search/suggest.json?q={mpn}&resources[type]=product&resources[limit]=1&resources[options][fields]=variants.sku` | `"price":"([0-9.]+)"` | Shopify store with CAD prices, searched by SKU. The most reliable row. |
+| Wolf Steel Ltd. | `https://www.napoleon.com/en/ca/search?q={mpn}` | `MSRP[^0-9]{0,20}([0-9,]+(?:\.[0-9]{2})?)` | Napoleon's CA product pages show "MSRP $… CAD", but their URLs aren't built from the SKU, so this reads the first search result. Try it first. |
+| TRAEGER PELLET GRILLS CANADA INC | `https://www.traeger.com/ca/en/search?q={mpn}` | `\$\s?([0-9,]+\.[0-9]{2})` | Traeger's CA shop lists prices. This takes the first price in the search results. Try it first. |
+
+Other high-volume manufacturers in Striven (The Foundry, National Energy Equipment, Valor, Powrmatic, Ortal, Crown Verity, Urban Hearth, Lynx, Stûv, Solas, Dimplex, Eno) don't publish online prices on their own sites; they sell through dealers. Leave them out; the variance check against Striven MAP still covers them.
