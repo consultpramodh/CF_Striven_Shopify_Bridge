@@ -112,6 +112,7 @@ function processOrder_(t, r, data) {
     });
   }
 
+  salesOrderTypeId_(); newCustomerStatusId_(); // fail on missing settings before anything is created
   updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
   let customerId = match.id, how = match.how;
   if (!customerId) {
@@ -240,8 +241,9 @@ function newCustomerStatusId_() {
 
 /* ---------------- Striven payloads ----------------
  * Field names confirmed from GET /v1/customers/{id} and GET /v1/sales-orders/{id} on your account
- * ("Check Striven field names"). Email is not a customer field in Striven (it belongs to the
- * customer's contact), so it is recorded in "Created Customers" and the sales order notes.
+ * ("Check Striven field names"). Striven requires a customer status and a sales order type.
+ * Email is not a customer field in Striven (it belongs to the customer's contact), so it is
+ * recorded in "Created Customers" for now.
  */
 
 function customerPayload_(o) {
@@ -254,21 +256,33 @@ function customerPayload_(o) {
 }
 
 function salesOrderPayload_(o, customerId, lines) {
-  const a = o.shippingAddress || {};
-  const body = {
+  return {
     orderName: 'Shopify ' + o.name,
     customer: { id: customerId },
+    type: { id: salesOrderTypeId_() },
     status: { id: CONFIG.SALES_ORDER_STATUS_ID },
     orderDate: o.createdAt,
     customerPONumber: o.name,
-    internalNotes: ['From Shopify ' + o.name + '. Shopify tax: ' + money_(o.currentTotalTaxSet.shopMoney.amount).toFixed(2) + '.',
-      'Customer: ' + [customerName_(o), o.email, o.phone || a.phone].filter(Boolean).join(', '),
-      a.address1 ? 'Ship to: ' + [a.name, a.address1, a.address2, a.city, a.provinceCode, a.zip].filter(Boolean).join(', ') : ''].filter(Boolean).join('\n'),
     customerNotes: o.note || '',
+    // internalNotes is not plain text in Striven (400 "data type is valid"); left out until its format is known.
     lineItems: lines.map(function (l) { return { item: { id: l.itemId }, description: l.description, qty: l.qty, price: l.price, taxable: l.taxable !== false }; })
   };
-  if (CONFIG.SALES_ORDER_TYPE_ID) body.type = { id: CONFIG.SALES_ORDER_TYPE_ID };
-  return body;
+}
+
+/** Striven requires a sales order type: the configured one, or the template sales order's (read once, then cached). */
+function salesOrderTypeId_() {
+  if (CONFIG.SALES_ORDER_TYPE_ID) return CONFIG.SALES_ORDER_TYPE_ID;
+  if (!CONFIG.TEMPLATE_SALES_ORDER_ID) throw new Error('Striven needs a sales order type: set CONFIG.TEMPLATE_SALES_ORDER_ID to an existing normal sales order (Id from its Striven URL).');
+  const p = PropertiesService.getScriptProperties();
+  const key = 'SO_TYPE_FROM_' + CONFIG.TEMPLATE_SALES_ORDER_ID;
+  if (p.getProperty(key)) return Number(p.getProperty(key));
+  const so = striven_('get', '/v1/sales-orders/' + CONFIG.TEMPLATE_SALES_ORDER_ID);
+  const t = so && (so.type || so.Type);
+  const id = Number(t && (t.id || t.Id));
+  if (!id) throw new Error('Template sales order ' + CONFIG.TEMPLATE_SALES_ORDER_ID + ' has no type; set CONFIG.SALES_ORDER_TYPE_ID.');
+  p.setProperty(key, String(id));
+  log_('New sales orders will use type ' + id + ' "' + (t.name || t.Name || '') + '" (copied from sales order ' + CONFIG.TEMPLATE_SALES_ORDER_ID + ').');
+  return id;
 }
 
 /** Read-only: shows the field names Striven uses on an existing customer and sales order. */

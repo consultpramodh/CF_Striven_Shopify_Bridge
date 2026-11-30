@@ -43,7 +43,7 @@ function reset() {
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
-  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.TEMPLATE_SALES_ORDER_ID = 555; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
 
@@ -79,6 +79,8 @@ function strivenApi(method, url, body) {
   if (method === 'get' && /\/v1\/customers\/1$/.test(url)) { striven.templateReads = (striven.templateReads || 0) + 1; return res(200, { id: 1, name: 'Template', status: { id: 3, name: 'Active' } }); }
   if (method === 'post' && url.endsWith('/v1/customers') && !body.status) return res(400, { message: 'Customer Status is required' });
   if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
+  if (method === 'get' && /\/v1\/sales-orders\/555$/.test(url)) { striven.soTemplateReads = (striven.soTemplateReads || 0) + 1; return res(200, { id: 555, type: { id: 7, name: 'Retail' } }); }
+  if (method === 'post' && url.endsWith('/v1/sales-orders') && (!body.type || typeof body.internalNotes === 'string')) return res(400, { message: 'Type is required' });
   if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(striven.next++) }); }
   throw Error('unmocked Striven ' + method + ' ' + url);
 }
@@ -202,8 +204,8 @@ test('LIVE: existing customer → sales order, Shopify tagged', () => {
   assert.equal(r.Status, 'DONE'); assert.equal(r['Striven SO'], '30001'); assert.equal(r['Striven Customer'], 7001);
   const so = striven.salesOrders[0];
   assert.deepEqual(so.customer, { id: 7001 }); assert.match(so.customerPONumber, /^#\d+$/); assert.equal(so.orderName, 'Shopify ' + so.customerPONumber);
-  assert.deepEqual(so.status, { id: 19 }); assert.equal(so.type, undefined, 'type omitted unless configured');
-  assert.match(so.internalNotes, /Shopify tax: 266.50/); assert.match(so.internalNotes, /ann@example.com/);
+  assert.deepEqual(so.status, { id: 19 }); assert.deepEqual(so.type, { id: 7 }); assert.equal(so.internalNotes, undefined);
+  assert.equal(striven.soTemplateReads, 1);
   assert.deepEqual(so.lineItems.map(l => [l.item.id, l.qty, l.price, l.taxable]), [[501, 1, 2000, true], [502, 1, 50, true]]);
   assert.deepEqual(shop.tags, ['striven-so-30001']);
   ctx.syncOrders();
@@ -336,6 +338,13 @@ test('Wrong Striven secret is reported clearly; expired Shopify token falls back
   props.SHOPIFY_CLIENT_ID = ''; props.SHOPIFY_TOKEN_CACHE = '';
   shopTokensUsed = [];
   assert.match(ctx.selfTest()[1], /❌ Shopify connection: Shopify rejected the access token \(401\)/);
+});
+
+test('Without a sales order type the order stops with a clear message and no SO', () => {
+  live(); ctx.CONFIG.TEMPLATE_SALES_ORDER_ID = 0; order({ email: 'brand-new@example.com', shippingAddress: { address1: '7 New Rd', zip: 'N0N 0N0' } });
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /set CONFIG.TEMPLATE_SALES_ORDER_ID/);
+  assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0, 'no customer created either');
 });
 
 console.log('TOTAL ' + passed + ' passed');
