@@ -365,7 +365,7 @@ function completeCustomer_(customerId, o) {
   if (needBill || needShip) {
     if (out.billToId) cust.billToLocation = { id: out.billToId };
     if (out.shipToId) cust.shipToLocation = { id: out.shipToId };
-    striven_('put', '/v1/customers/' + customerId, cust);
+    strivenUpdate_('customers', customerId, cust);
   }
   markProfileComplete_(customerId, out);
   return out;
@@ -398,9 +398,22 @@ function linkExistingContact_(contactId, customerId) {
   if (mine) { mine.isPrimary = true; mine.active = true; }
   else assoc.push({ customer: { id: customerId }, isPrimary: true, active: true });
   contact.customerAssociations = assoc;
-  striven_('put', '/v1/contacts/' + contactId, contact);
+  strivenUpdate_('contacts', contactId, contact);
   log_('Linked existing Striven contact ' + contactId + ' to customer ' + customerId + ' as primary contact.');
   return contactId;
+}
+
+/**
+ * Updates a Striven record. Some records accept PUT /v1/<resource>/<id> (sales orders do); others answer
+ * 405 and are updated by POSTing the full record with its id to /v1/<resource>.
+ */
+function strivenUpdate_(resource, id, record) {
+  record.id = Number(id);
+  try { return striven_('put', '/v1/' + resource + '/' + id, record); }
+  catch (e) {
+    if (!/failed \(405\)/.test(e.message)) throw e;
+    return striven_('post', '/v1/' + resource, record);
+  }
 }
 
 /** Records the completed profile in "Created Customers". */

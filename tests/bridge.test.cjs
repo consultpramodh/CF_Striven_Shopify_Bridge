@@ -94,7 +94,8 @@ function strivenApi(method, url, body) {
     return res(200, { id: loc.id });
   }
   if ((m2 = url.match(/\/v1\/contacts\/(\d+)$/)) && method === 'get') return res(200, (striven.contactRecords || {})[m2[1]] || { id: Number(m2[1]) });
-  if ((m2 = url.match(/\/v1\/contacts\/(\d+)$/)) && method === 'put') { striven.contactUpdates = (striven.contactUpdates || []).concat([body]); return res(200, body); }
+  if ((m2 = url.match(/\/v1\/contacts\/(\d+)$/)) && method === 'put') return res(405, { message: "The requested resource does not support http method 'PUT'." });
+  if (url.endsWith('/v1/contacts') && method === 'post' && body.id) { striven.contactUpdates = (striven.contactUpdates || []).concat([body]); return res(200, { id: body.id }); }
   if (url.endsWith('/v1/contacts') && method === 'post' && striven.duplicateContact) {
     return res(400, { message: '[{"ErrorMessage":"Duplicate contact has been found in the system based on EmailAddress submitted for Primary Contact.","ErrorDetails":["Email Address: dup@example.com, EmailID:10500, ContactID: 57398, First Name:Freddy"]}]' });
   }
@@ -106,8 +107,9 @@ function strivenApi(method, url, body) {
   if ((m2 = url.match(/\/v1\/customers\/(\d+)$/))) {
     const id = m2[1];
     if (method === 'get') return res(200, striven.customerRecords[id] || { id: Number(id) });
-    if (method === 'put') { striven.customerUpdates.push(body); striven.customerRecords[id] = body; return res(200, body); }
+    if (method === 'put') return res(405, { message: "The requested resource does not support http method 'PUT'." });
   }
+  if (method === 'post' && url.endsWith('/v1/customers') && body.id) { striven.customerUpdates.push(body); striven.customerRecords[body.id] = body; return res(200, { id: body.id }); }
   if (method === 'post' && url.endsWith('/v1/customers') && !body.status) return res(400, { message: 'Customer Status is required' });
   if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
   if (method === 'get' && /\/v1\/sales-orders\/(25232|28153)$/.test(url)) {
@@ -494,6 +496,7 @@ test('Duplicate email: an unlinked existing contact is linked as primary and the
   assert.equal(r.Status, 'DONE', r.Message);
   assert.match(r['Customer Match'], /contact 57398/);
   assert.deepEqual(striven.contactUpdates[0].customerAssociations, [{ customer: { id: 8001 }, isPrimary: true, active: true }]);
+  assert.equal(striven.contactUpdates[0].id, 57398, 'updated by POST with its id after PUT returned 405');
   assert.equal(striven.contactsCreated.length, 0);
 });
 
