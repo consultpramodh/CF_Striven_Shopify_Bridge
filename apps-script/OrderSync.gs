@@ -74,7 +74,7 @@ function processOrder_(t, r, data) {
     'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } ' +
-    'lineItems(first: 100) { nodes { sku name currentQuantity discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: r['Order ID'] }).order;
+    'lineItems(first: 100) { nodes { sku name currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: r['Order ID'] }).order;
   if (!o || o.cancelledAt) return updateRow_(t, r, { 'Status': 'SKIPPED', 'Message': 'Cancelled in Shopify.', 'Updated': new Date() });
 
   // Lines → Striven items by SKU.
@@ -83,7 +83,7 @@ function processOrder_(t, r, data) {
     if (!l.currentQuantity) return;
     const ids = data.itemsBySku[sku_(l.sku)] || [];
     if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items)' : ' (not in Striven)')); return; }
-    lines.push({ itemId: ids[0], description: l.name, qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount) });
+    lines.push({ itemId: ids[0], description: l.name, qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable });
   });
   const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
   let shippingNote = '';
@@ -120,7 +120,7 @@ function processOrder_(t, r, data) {
   }
   updateRow_(t, r, { 'Striven Customer': customerId, 'Customer Match': how });
   const so = striven_('post', '/v1/sales-orders', salesOrderPayload_(o, customerId, lines));
-  const soNumber = so && (so.OrderNumber || so.Number || so.Id);
+  const soNumber = so && (so.orderNumber || so.OrderNumber || so.id || so.Id);
   if (!soNumber) throw new Error('Striven did not return a sales order number. Check Striven before retrying.');
   updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
   if (CONFIG.TAG_SHOPIFY_ORDERS) {
@@ -202,33 +202,36 @@ function createCustomer_(o, data) {
 
 
 /* ---------------- Striven payloads ----------------
- * The field names below must be checked against your Striven account before going LIVE:
- * run "Check Striven Field Names" from the menu, compare, and adjust here if needed.
+ * Field names confirmed from GET /v1/customers/{id} and GET /v1/sales-orders/{id} on your account
+ * ("Check Striven field names"). Email is not a customer field in Striven (it belongs to the
+ * customer's contact), so it is recorded in "Created Customers" and the sales order notes.
  */
 
 function customerPayload_(o) {
   const a = o.billingAddress || o.shippingAddress || {};
   return {
-    Name: customerName_(o),
-    Email: o.email || '',
-    Phone: o.phone || a.phone || '',
-    BillingAddress: { Address1: a.address1 || '', Address2: a.address2 || '', City: a.city || '', State: a.provinceCode || '', PostalCode: a.zip || '', Country: a.countryCodeV2 || '' }
+    name: customerName_(o),
+    isConsumerAccount: !a.company,
+    primaryAddress: { address1: a.address1 || '', address2: a.address2 || '', city: a.city || '', state: a.provinceCode || '', postalCode: a.zip || '', country: a.countryCodeV2 || '' }
   };
 }
 
 function salesOrderPayload_(o, customerId, lines) {
   const a = o.shippingAddress || {};
-  return {
-    OrderName: 'Shopify ' + o.name,
-    Customer: { Id: customerId },
-    Status: { Id: CONFIG.SALES_ORDER_STATUS_ID },
-    OrderDate: o.createdAt,
-    CustomerPONumber: o.name,
-    Notes: ['From Shopify ' + o.name + '. Shopify tax: ' + money_(o.currentTotalTaxSet.shopMoney.amount).toFixed(2) + '.',
-      a.address1 ? 'Ship to: ' + [a.name, a.address1, a.address2, a.city, a.provinceCode, a.zip].filter(Boolean).join(', ') : '',
-      o.note ? 'Customer note: ' + o.note : ''].filter(Boolean).join('\n'),
-    LineItems: lines.map(function (l) { return { Item: { Id: l.itemId }, Description: l.description, Qty: l.qty, Price: l.price }; })
+  const body = {
+    orderName: 'Shopify ' + o.name,
+    customer: { id: customerId },
+    status: { id: CONFIG.SALES_ORDER_STATUS_ID },
+    orderDate: o.createdAt,
+    customerPONumber: o.name,
+    internalNotes: ['From Shopify ' + o.name + '. Shopify tax: ' + money_(o.currentTotalTaxSet.shopMoney.amount).toFixed(2) + '.',
+      'Customer: ' + [customerName_(o), o.email, o.phone || a.phone].filter(Boolean).join(', '),
+      a.address1 ? 'Ship to: ' + [a.name, a.address1, a.address2, a.city, a.provinceCode, a.zip].filter(Boolean).join(', ') : ''].filter(Boolean).join('\n'),
+    customerNotes: o.note || '',
+    lineItems: lines.map(function (l) { return { item: { id: l.itemId }, description: l.description, qty: l.qty, price: l.price, taxable: l.taxable !== false }; })
   };
+  if (CONFIG.SALES_ORDER_TYPE_ID) body.type = { id: CONFIG.SALES_ORDER_TYPE_ID };
+  return body;
 }
 
 /** Read-only: shows the field names Striven uses on an existing customer and sales order. */

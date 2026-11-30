@@ -75,8 +75,8 @@ function shopifyApi({ query, variables: v }) {
 }
 function strivenApi(method, url, body) {
   if (url.startsWith('https://report.')) { const i = Number(url.match(/pageindex=(\d+)/)[1]); return res(200, striven.reportPages[i]); }
-  if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { Id: 8001 }); }
-  if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { Id: 1, OrderNumber: String(striven.next++) }); }
+  if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
+  if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(striven.next++) }); }
   throw Error('unmocked Striven ' + method + ' ' + url);
 }
 
@@ -198,8 +198,10 @@ test('LIVE: existing customer → sales order, Shopify tagged', () => {
   const r = rows('Orders')[0];
   assert.equal(r.Status, 'DONE'); assert.equal(r['Striven SO'], '30001'); assert.equal(r['Striven Customer'], 7001);
   const so = striven.salesOrders[0];
-  assert.deepEqual(so.Customer, { Id: 7001 }); assert.equal(so.CustomerPONumber, '#1' + so.CustomerPONumber.slice(2));
-  assert.deepEqual(so.LineItems.map(l => [l.Item.Id, l.Qty, l.Price]), [[501, 1, 2000], [502, 1, 50]]);
+  assert.deepEqual(so.customer, { id: 7001 }); assert.match(so.customerPONumber, /^#\d+$/); assert.equal(so.orderName, 'Shopify ' + so.customerPONumber);
+  assert.deepEqual(so.status, { id: 19 }); assert.equal(so.type, undefined, 'type omitted unless configured');
+  assert.match(so.internalNotes, /Shopify tax: 266.50/); assert.match(so.internalNotes, /ann@example.com/);
+  assert.deepEqual(so.lineItems.map(l => [l.item.id, l.qty, l.price, l.taxable]), [[501, 1, 2000, true], [502, 1, 50, true]]);
   assert.deepEqual(shop.tags, ['striven-so-30001']);
   ctx.syncOrders();
   assert.equal(striven.salesOrders.length, 1, 'a DONE order is never pushed again');
@@ -219,7 +221,8 @@ test('No match → new customer created once, and remembered for the next order'
   order({ email: 'NEW@example.com' });
   ctx.syncOrders();
   assert.equal(striven.customersCreated.length, 1);
-  assert.equal(striven.customersCreated[0].Name, 'Neil New');
+  assert.deepEqual(striven.customersCreated[0], { name: 'Neil New', isConsumerAccount: true,
+    primaryAddress: { address1: '9 Oak Ave', address2: '', city: 'Ottawa', state: '', postalCode: 'K1A 0B1', country: '' } });
   assert.deepEqual(rows('Orders').map(r => r['Striven Customer']), [8001, 8001]);
   assert.equal(rows('Orders')[1]['Customer Match'], 'matched by email');
   assert.deepEqual(rows('Created Customers').map(r => [r['Customer ID'], r.Email]), [[8001, 'new@example.com']]);
@@ -235,7 +238,7 @@ test('Several matching customers → needs attention; typed ID resolves it', () 
   setCell('Orders', 0, 'Striven Customer', 7003); setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   r = rows('Orders')[0];
-  assert.equal(r.Status, 'DONE'); assert.deepEqual(striven.salesOrders[0].Customer, { Id: 7003 });
+  assert.equal(r.Status, 'DONE'); assert.deepEqual(striven.salesOrders[0].customer, { id: 7003 });
 });
 
 test('Unknown or ambiguous SKUs stop the order before anything is created', () => {
@@ -257,7 +260,7 @@ test('Shipping uses the Striven item Id (even with a blank Item Number) and name
   assert.equal(rows('Orders')[0].Message, 'Would create SO with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"');
   live(); setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.deepEqual(striven.salesOrders[0].LineItems[2], { Item: { Id: 900 }, Description: 'Shipping', Qty: 1, Price: 75 });
+  assert.deepEqual(striven.salesOrders[0].lineItems[2], { item: { id: 900 }, description: 'Shipping', qty: 1, price: 75, taxable: true });
 });
 
 test('Striven rejection → needs attention; new customer is not created twice on retry', () => {
