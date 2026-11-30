@@ -44,7 +44,7 @@ function reset() {
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null,
     contacts: {}, locations: {}, contactsCreated: [], locationsCreated: [], customerUpdates: [], customerRecords: {}, failLocation: false };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
-  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 11451; ctx.CONFIG.SALES_REP_EMAIL = ''; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 25232; ctx.CONFIG.SALES_REP_EMAIL = ''; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
 
@@ -100,12 +100,12 @@ function strivenApi(method, url, body) {
   }
   if (method === 'post' && url.endsWith('/v1/customers') && !body.status) return res(400, { message: 'Customer Status is required' });
   if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
-  if (method === 'get' && /\/v1\/sales-orders\/(11451|28153)$/.test(url)) {
+  if (method === 'get' && /\/v1\/sales-orders\/(25232|28153)$/.test(url)) {
     striven.soTemplateReads = (striven.soTemplateReads || 0) + 1;
     const common = { paymentTerm: { id: 4, name: 'Paid in Full' }, salesRep: { id: 12, name: 'Spencer Bambek' }, lineItemsClass: { id: 3, name: 'Online' },
       invoiceFormat: { id: 1, name: 'Standard' }, format: null, arglAccount: { id: 1200, name: 'Accounts Receivable' }, customerNotes: 'Ignore me',
       lineItems: [{ item: { id: 1 }, inventoryLocation: null, class: null }, { item: { id: 501 }, inventoryLocation: { id: 60, name: '60 - WAREHOUSE (Ajax)' }, class: { id: 3, name: 'Online' } }] };
-    return res(200, Object.assign({}, common, url.endsWith('11451') ? { id: 11451, type: { id: 7, name: 'BBQ Sale' } } : { id: 28153, type: { id: 8, name: 'Fireplace' } }));
+    return res(200, Object.assign({}, common, url.endsWith('25232') ? { id: 25232, type: { id: 7, name: 'BBQ Sale' } } : { id: 28153, type: { id: 8, name: 'Fireplace' } }));
   }
   if (method === 'post' && url.endsWith('/v1/sales-orders') && (!body.type || typeof body.internalNotes === 'string')) return res(400, { message: 'Type is required' });
   if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(striven.next++) }); }

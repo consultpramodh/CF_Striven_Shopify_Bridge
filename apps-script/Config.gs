@@ -50,9 +50,9 @@ const CONFIG = {
   // against these prefixes, and the order copies the type of that example sales order (Id from its URL).
   SALES_ORDER_TYPE_BY_CATEGORY: [
     { categoryStartsWith: 'Hearth', exampleSalesOrderId: 28153 },
-    { categoryStartsWith: 'BBQ', exampleSalesOrderId: 11451 }
+    { categoryStartsWith: 'BBQ', exampleSalesOrderId: 25232 }
   ],
-  DEFAULT_EXAMPLE_SALES_ORDER_ID: 11451, // used when no line's category matches
+  DEFAULT_EXAMPLE_SALES_ORDER_ID: 25232, // used when no line's category matches
   SALES_REP_EMAIL: '',               // Striven employee (by email) set as sales rep on every web order; blank = the example order's rep
   TEMPLATE_CUSTOMER_ID: 61836,       // web customer staff created; new customers copy its status and phone type
   SHIPPING_ITEM_ID: 1,               // Striven item (Id from its Striven page URL .../items/<Id>) used for Shopify shipping; 0 = none
