@@ -13,7 +13,19 @@
  */
 
 const ORDER_HEADERS = ['Shopify Order', 'Created', 'Customer', 'Email', 'Total', 'Status', 'Striven Customer',
-  'Customer Match', 'Striven SO', 'Message', 'Updated', 'Order ID'];
+  'Customer Match', 'Striven SO', 'Message', 'Updated', 'Order ID', 'Created in Striven', 'Details'];
+
+/** Adds any ORDER_HEADERS columns an older Orders sheet is missing. */
+function ensureOrderColumns_(t) {
+  if (!t.sheet) return t;
+  ORDER_HEADERS.forEach(function (h) {
+    if (t.headers.indexOf(h) === -1) { t.sheet.getRange(1, t.headers.length + 1).setValue(h); t.headers.push(h); }
+  });
+  return t;
+}
+
+/** Locations created during the current order (id → true), so the email can tag them NEW. */
+let LOC_CREATED_ = {};
 
 
 function syncOrders() {
@@ -21,7 +33,7 @@ function syncOrders() {
   if (!lock.tryLock(10000)) return;
   try {
     importNewOrders_();
-    const t = readSheet_(SHEETS.ORDERS);
+    const t = ensureOrderColumns_(readSheet_(SHEETS.ORDERS));
     // An order left IN PROGRESS means a run stopped mid-create: never retry it blindly.
     t.rows.filter(function (r) { return r['Status'] === 'IN PROGRESS'; }).forEach(function (r) {
       updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Run was interrupted. Check Striven for this order before setting Status to NEW.', 'Updated': new Date() });
@@ -125,6 +137,7 @@ function processOrder_(t, r, data) {
 
   const ex = exampleOrder_(exampleSalesOrderFor_(lines, data)); templateCustomer_(); orderCustomFields_(o, ex); // fail on missing settings before anything is created
   updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
+  LOC_CREATED_ = {};
   let customerId = match.id, how = match.how, profile = null;
   if (!customerId) {
     profile = createCustomer_(o, data, orphanContactId);
@@ -156,14 +169,36 @@ function processOrder_(t, r, data) {
     catch (e) { log_('Could not tag ' + o.name + ' (needs write_orders scope): ' + e.message); }
   }
   const bill = o.billingAddress || o.shippingAddress || {}, ship = o.shippingAddress || bill;
-  return {
-    shopifyOrder: o.name, customerName: customerName_(o), email: o.email || '', phone: o.phone || ship.phone || '',
+  const track = {
+    customer: how === 'new customer created' ? 'new' : profile ? 'completed' : 'existing',
+    contact: contact.id ? (profile && profile.contactTag) || 'existing' : 'none',
+    billTo: LOC_CREATED_[locs.billToId] ? 'new' : 'existing',
+    shipTo: isPickup_(o) ? 'pickup' : locs.shipToId && locs.shipToId === locs.billToId ? 'same' : LOC_CREATED_[locs.shipToId] ? 'new' : 'existing',
+    ids: { customer: customerId, contact: contact.id, billTo: locs.billToId, shipTo: locs.shipToId, soId: soId, so: soNumber }
+  };
+  const summary = {
+    shopifyOrder: o.name, orderDate: o.createdAt, customerName: customerName_(o), email: o.email || '', phone: o.phone || ship.phone || bill.phone || '',
     customerId: customerId, customerHow: how, soNumber: soNumber, soId: soId, type: ex.type.name, rep: ex.salesRep ? ex.salesRep.name : '',
     lines: lines.map(function (l) { return { qty: l.qty, description: l.description, price: l.price }; }), status: STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID], contactName: '',
     pretax: subtotal, total: money_(r['Total']), contactId: contact.id,
     billTo: fmtAddress_(bill), shipTo: isPickup_(o) ? 'Pickup' : fmtAddress_(ship),
-    partiesMissing: parties.missing
+    partiesMissing: parties.missing, track: track
   };
+  updateRow_(t, r, { 'Created in Striven': createdList_(summary).join(' | '), 'Details': JSON.stringify(track) });
+  return summary;
+}
+
+/** Plain list of the Striven records this order created or linked. */
+function createdList_(c) {
+  const t = c.track || {}, ids = t.ids || {};
+  const out = [];
+  if (t.customer === 'new') out.push('Customer #' + ids.customer + ' ' + c.customerName);
+  if (t.contact === 'new') out.push('Contact #' + ids.contact);
+  if (t.contact === 'linked') out.push('Contact #' + ids.contact + ' linked as primary');
+  if (t.billTo === 'new') out.push('Bill-to location #' + ids.billTo);
+  if (t.shipTo === 'new') out.push('Ship-to location #' + ids.shipTo);
+  out.push('Sales order SO ' + c.soNumber);
+  return out;
 }
 
 /** One email per sync run: every sales order created, then anything that needs attention. */
@@ -176,13 +211,14 @@ function emailCreatedOrders_(created, problems, subjectPrefix) {
 }
 
 function orderText_(c) {
-  return ['Shopify ' + c.shopifyOrder + ' → Striven SO ' + c.soNumber + (soLink_(c) ? ' (' + soLink_(c) + ')' : ''),
+  return ['Shopify ' + c.shopifyOrder + ' → Striven SO ' + c.soNumber + (soLink_(c) ? ' (' + soLink_(c) + ')' : '') + ' — ' + ((c.track || {}).customer === 'new' ? 'NEW customer' : 'EXISTING customer'),
     'Customer: ' + c.customerName + ' (Striven ' + c.customerId + ', ' + c.customerHow + ')' + (customerLink_(c) ? ' ' + customerLink_(c) : ''),
     'Contact: ' + [c.email, fmtPhone_(c.phone)].filter(Boolean).join(', '),
     'Bill to: ' + (c.billTo || '-'), 'Ship to: ' + (c.shipTo || '-'),
     'Order: ' + [c.type, c.status, c.rep && 'rep ' + c.rep].filter(Boolean).join(', ')]
     .concat(c.lines.map(function (l) { return '  ' + l.qty + ' × ' + l.description + ' @ ' + l.price.toFixed(2); }))
     .concat(['Pre-tax ' + c.pretax.toFixed(2) + (c.total !== null && c.total !== undefined ? ', Shopify total ' + c.total.toFixed(2) : '')])
+    .concat(['Created in Striven: ' + createdList_(c).join('; ')])
     .concat(c.partiesMissing && c.partiesMissing.length ? ['Striven did not keep: ' + c.partiesMissing.join(', ')] : []).join('\n');
 }
 
@@ -208,73 +244,96 @@ function esc_(v) { return String(v === null || v === undefined ? '' : v).replace
 function cad_(n) { return '$' + Number(n || 0).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
 /**
- * Email-safe HTML for the run summary: Classic Fireplace & BBQ Store header (charcoal with red line),
- * then one clean block per order — heading, one-line summary, details, items, totals. Minimal lines.
+ * Email-safe HTML for the run summary (Classic Fireplace & BBQ Store header). One card per order:
+ * customer badge, Open Sales Order / Open Customer buttons, a numbered flow from the Shopify order to the
+ * Striven sales order (each step tagged NEW / EXISTING / LINKED), the items, and what was created in Striven.
  */
 function ordersHtml_(created, problems) {
-  const C = { page: '#f4f3f1', dark: '#202020', red: '#b42b2f', text: '#222222', muted: '#6b6b6b', hair: '#ececec', ok: '#28632f', warn: '#9a5b00' };
-  const kv = function (l, v) {
-    return '<tr><td width="96" style="padding:5px 0;font-size:13px;color:' + C.muted + ';vertical-align:top;">' + l + '</td>' +
-      '<td style="padding:5px 0;font-size:14px;color:' + C.text + ';line-height:20px;vertical-align:top;">' + v + '</td></tr>';
+  const C = { page: '#f4f3f1', dark: '#202020', red: '#b42b2f', text: '#222222', muted: '#6b6b6b', hair: '#ececec',
+    newBg: '#e7f4ea', newText: '#1f6b34', oldBg: '#efefef', oldText: '#555555', linkBg: '#e8eef9', linkText: '#2a4f9a', ok: '#28632f', warn: '#9a5b00' };
+  const tag = function (kind) {
+    const map = { new: ['NEW', C.newBg, C.newText], created: ['CREATED', C.newBg, C.newText], linked: ['LINKED', C.linkBg, C.linkText],
+      existing: ['EXISTING', C.oldBg, C.oldText], completed: ['COMPLETED', C.linkBg, C.linkText], same: ['SAME AS BILL-TO', C.oldBg, C.oldText], pickup: ['PICKUP', C.oldBg, C.oldText] };
+    const m = map[kind]; if (!m) return '';
+    return '<span style="display:inline-block;background:' + m[1] + ';color:' + m[2] + ';font-size:10px;font-weight:700;letter-spacing:.6px;padding:3px 7px;border-radius:3px;white-space:nowrap;">' + m[0] + '</span>';
   };
-  const a = function (href, label, bold) {
-    return href ? '<a href="' + esc_(href) + '" style="color:' + C.red + ';text-decoration:none;' + (bold ? 'font-weight:700;' : '') + '">' + label + '</a>' : label;
+  const button = function (href, label, solid) {
+    if (!href) return '';
+    return '<a href="' + esc_(href) + '" style="display:inline-block;margin:0 8px 0 0;padding:9px 16px;font-size:13px;font-weight:700;text-decoration:none;border-radius:4px;' +
+      (solid ? 'background:' + C.red + ';color:#ffffff;border:1px solid ' + C.red + ';' : 'background:#ffffff;color:' + C.red + ';border:1px solid ' + C.red + ';') + '">' + label + '</a>';
   };
-  // Explicit, quiet links so mail apps don't add their own blue underlined ones.
   const quiet = function (href, label) { return '<a href="' + esc_(href) + '" style="color:' + C.text + ';text-decoration:none;">' + esc_(label) + '</a>'; };
-  const addr = function (t) { return !t ? '—' : t === 'Pickup' ? 'Pickup' : quiet('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(t), t); };
-  const contactLine = function (c) {
-    const parts = [];
-    if (c.contactName && String(c.contactName).trim().toLowerCase() !== String(c.customerName).trim().toLowerCase()) parts.push(esc_(c.contactName));
-    if (c.email) parts.push(quiet('mailto:' + c.email, c.email));
-    if (c.phone) parts.push(quiet('tel:+1' + phone_(c.phone), fmtPhone_(c.phone)));
-    return parts.join(' &nbsp;·&nbsp; ') || '—';
+  const maps = function (t) { return quiet('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(t), t); };
+  const step = function (n, label, body, kind, last) {
+    return '<tr>' +
+      '<td width="28" style="vertical-align:top;padding:0;">' +
+        '<div style="width:22px;height:22px;line-height:22px;border-radius:11px;background:' + C.dark + ';color:#ffffff;font-size:11px;font-weight:700;text-align:center;">' + n + '</div>' +
+        (last ? '' : '<div style="width:2px;height:26px;background:' + C.hair + ';margin:2px 0 2px 10px;"></div>') +
+      '</td>' +
+      '<td style="vertical-align:top;padding:1px 0 0 8px;">' +
+        '<div style="font-size:11px;color:' + C.muted + ';text-transform:uppercase;letter-spacing:.5px;">' + label + '</div>' +
+        '<div style="font-size:14px;color:' + C.text + ';line-height:20px;margin-top:1px;">' + body + '</div>' +
+      '</td>' +
+      '<td width="110" align="right" style="vertical-align:top;padding-top:2px;">' + tag(kind) + '</td></tr>';
   };
-  const block = function (c, i) {
-    const link = soLink_(c), custLink = customerLink_(c);
+  const card = function (c, i) {
+    const t = c.track || {}, ids = t.ids || {};
+    const isNew = t.customer === 'new';
+    const when = c.orderDate ? Utilities.formatDate(new Date(c.orderDate), Session.getScriptTimeZone(), 'MMM d, yyyy') : '';
+    const contactBits = [c.email ? quiet('mailto:' + c.email, c.email) : '', c.phone ? quiet('tel:+1' + phone_(c.phone), fmtPhone_(c.phone)) : '']
+      .filter(Boolean).join(' &nbsp;·&nbsp; ') || '—';
+    const steps = [
+      ['Shopify order', esc_([c.shopifyOrder, when, c.shipTo === 'Pickup' ? 'Pickup' : 'Delivery'].filter(Boolean).join(' · ')) + (c.total !== null && c.total !== undefined ? ' · <strong>' + cad_(c.total) + ' paid</strong>' : ''), ''],
+      ['Customer', '<strong>' + esc_(c.customerName) + '</strong> <span style="color:' + C.muted + ';font-size:12px;">#' + esc_(c.customerId) + ' · ' +
+        esc_(isNew ? 'created by this bridge' : t.customer === 'completed' ? 'profile completed' : String(c.customerHow || '').replace(/;.*$/, '')) + '</span>', isNew ? 'new' : t.customer === 'completed' ? 'completed' : 'existing'],
+      ['Contact', contactBits + (ids.contact ? ' <span style="color:' + C.muted + ';font-size:12px;">#' + esc_(ids.contact) + '</span>' : ''), t.contact],
+      ['Bill to', c.billTo ? maps(c.billTo) : '—', t.billTo],
+      ['Ship to', c.shipTo === 'Pickup' ? 'Customer pickup' : c.shipTo ? maps(c.shipTo) : '—', t.shipTo === 'same' || t.shipTo === 'pickup' ? t.shipTo : t.shipTo],
+      ['Sales order', '<strong>SO ' + esc_(c.soNumber) + '</strong> <span style="color:' + C.muted + ';font-size:12px;">' + esc_([c.type, c.status, c.rep && 'Rep ' + c.rep].filter(Boolean).join(' · ')) + '</span>', 'created']
+    ];
+    const flow = steps.map(function (st, k) { return step(k + 1, st[0], st[1], st[2], k === steps.length - 1); }).join('');
     const items = c.lines.map(function (l) {
       return '<tr><td style="padding:8px 0;border-bottom:1px solid ' + C.hair + ';font-size:14px;color:' + C.text + ';">' +
         (l.qty !== 1 ? '<span style="color:' + C.muted + ';">' + esc_(l.qty) + ' × </span>' : '') + esc_(l.description) + '</td>' +
         '<td align="right" style="padding:8px 0;border-bottom:1px solid ' + C.hair + ';font-size:14px;color:' + C.text + ';white-space:nowrap;">' + cad_(l.qty * l.price) + '</td></tr>';
     }).join('');
+    const createdItems = createdList_(c);
     const ok = !(c.partiesMissing && c.partiesMissing.length);
-    return '<tr><td style="padding:' + (i ? '28px' : '8px') + ' 28px 0;">' +
-      (i ? '<div style="border-top:1px solid ' + C.hair + ';height:1px;line-height:1px;margin-bottom:24px;">&nbsp;</div>' : '') +
+    return '<tr><td style="padding:' + (i ? '8px' : '4px') + ' 28px 0;">' +
+      (i ? '<div style="border-top:6px solid ' + C.page + ';margin:0 -28px 20px;"></div>' : '') +
       '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>' +
         '<td style="font-size:20px;font-weight:700;color:' + C.text + ';">Online Order ' + esc_(c.shopifyOrder) + '</td>' +
-        '<td align="right" style="font-size:14px;white-space:nowrap;">' + (link ? '<a href="' + esc_(link) + '" style="color:' + C.red + ';font-weight:700;text-decoration:none;">SO ' + esc_(c.soNumber) + ' ›</a>' : '<span style="font-weight:700;">SO ' + esc_(c.soNumber) + '</span>') + '</td>' +
+        '<td align="right">' + tag(isNew ? 'new' : 'existing').replace(/>(NEW|EXISTING)</, '>' + (isNew ? 'NEW CUSTOMER' : 'EXISTING CUSTOMER') + '<') + '</td>' +
       '</tr></table>' +
-      '<div style="font-size:14px;color:' + C.muted + ';margin-top:4px;">' + a(custLink, esc_(c.customerName)) + esc_('  ·  ' + [c.total !== null && c.total !== undefined ? cad_(c.total) : '', c.shipTo === 'Pickup' ? 'Pickup' : 'Delivery'].filter(Boolean).join('  ·  ')) + '</div>' +
-      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:16px;">' +
-        kv('Customer', a(custLink, esc_(c.customerName), true) + ' <span style="color:' + C.muted + ';font-size:12px;">#' + esc_(c.customerId) + '</span>') +
-        kv('Sales order', a(link, 'SO ' + esc_(c.soNumber), true) + ' <span style="color:' + C.muted + ';font-size:12px;">(' + esc_(STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] || c.status || '') + ')</span>') +
-        kv('Contact', contactLine(c)) +
-        kv('Bill to', addr(c.billTo)) +
-        kv('Ship to', addr(c.shipTo)) +
-        kv('Order', esc_([c.type, c.status, c.rep].filter(Boolean).join(' · '))) +
-      '</table>' +
-      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:18px;">' +
-        '<tr><td style="padding:0 0 6px;border-bottom:1px solid ' + C.hair + ';font-size:12px;color:' + C.muted + ';text-transform:uppercase;letter-spacing:.5px;">Items</td><td style="border-bottom:1px solid ' + C.hair + ';"></td></tr>' + items +
+      '<div style="margin-top:12px;">' + button(soLink_(c), 'Open Sales Order', true) + button(customerLink_(c), 'Open Customer', false) + '</div>' +
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:20px;">' + flow + '</table>' +
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:20px;">' +
+        '<tr><td style="padding:0 0 6px;border-bottom:1px solid ' + C.hair + ';font-size:11px;color:' + C.muted + ';text-transform:uppercase;letter-spacing:.5px;">Items</td><td style="border-bottom:1px solid ' + C.hair + ';"></td></tr>' + items +
         '<tr><td style="padding:10px 0 2px;font-size:14px;color:' + C.muted + ';">Subtotal</td><td align="right" style="padding:10px 0 2px;font-size:15px;font-weight:700;color:' + C.text + ';">' + cad_(c.pretax) + '</td></tr>' +
         (c.total !== null && c.total !== undefined ? '<tr><td style="padding:2px 0;font-size:13px;color:' + C.muted + ';">Total with tax (Shopify)</td><td align="right" style="padding:2px 0;font-size:13px;color:' + C.muted + ';">' + cad_(c.total) + '</td></tr>' : '') +
       '</table>' +
-      '<div style="margin-top:14px;font-size:13px;color:' + (ok ? C.ok : C.warn) + ';">' + (ok ? '✓ Contact and addresses are on the sales order' : '! Striven did not keep ' + esc_(c.partiesMissing.join(', ')) + ' — use “Re-apply contact & addresses”') + '</div>' +
+      '<div style="margin-top:18px;padding:12px 14px;background:' + C.page + ';">' +
+        '<div style="font-size:11px;color:' + C.muted + ';text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;">Created in Striven</div>' +
+        createdItems.map(function (x) { return '<div style="font-size:13px;color:' + C.text + ';line-height:21px;">✓ ' + esc_(x) + '</div>'; }).join('') +
+        (t.customer !== 'new' && createdItems.length === 1 ? '<div style="font-size:12px;color:' + C.muted + ';margin-top:4px;">Existing customer, contact and addresses were used.</div>' : '') +
+      '</div>' +
+      '<div style="margin-top:12px;font-size:13px;color:' + (ok ? C.ok : C.warn) + ';">' + (ok ? '✓ Contact, bill-to and ship-to confirmed on the sales order' : '! Striven did not keep ' + esc_(c.partiesMissing.join(', ')) + ' — use “Re-apply contact & addresses”') + '</div>' +
     '</td></tr>';
   };
   const attention = problems.length
-    ? '<tr><td style="padding:8px 28px 0;"><div style="font-size:13px;font-weight:700;color:' + C.red + ';margin-bottom:6px;">Needs attention</div>' +
-      problems.map(function (p) { return '<div style="font-size:13px;color:' + C.text + ';padding:3px 0;line-height:19px;">• ' + esc_(p) + '</div>'; }).join('') +
-      '<div style="border-top:1px solid ' + C.hair + ';height:1px;line-height:1px;margin-top:18px;">&nbsp;</div></td></tr>' : '';
+    ? '<tr><td style="padding:4px 28px 16px;"><div style="background:#fff5f5;border-left:4px solid ' + C.red + ';padding:10px 13px;">' +
+      '<div style="font-size:13px;font-weight:700;color:' + C.red + ';margin-bottom:4px;">Needs attention</div>' +
+      problems.map(function (p) { return '<div style="font-size:13px;color:' + C.text + ';padding:2px 0;line-height:19px;">• ' + esc_(p) + '</div>'; }).join('') + '</div></td></tr>' : '';
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getUrl();
   return '<!doctype html><html lang="en"><body style="margin:0;padding:0;background:' + C.page + ';font-family:Arial,Helvetica,sans-serif;color:' + C.text + ';">' +
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center" style="padding:24px 12px;">' +
     '<table role="presentation" width="640" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:640px;background:#ffffff;">' +
     '<tr><td style="background:' + C.dark + ';border-top:3px solid ' + C.red + ';padding:14px 28px;">' +
       '<span style="font-size:15px;font-weight:700;color:#ffffff;">Classic Fireplace &amp; BBQ Store</span>' +
-      '<span style="font-size:13px;color:#aaaaaa;">&nbsp;&nbsp;·&nbsp;&nbsp;' + (created.length === 1 ? 'New online order' : created.length + ' new online orders') + '</span>' +
+      '<span style="font-size:13px;color:#aaaaaa;">&nbsp;&nbsp;·&nbsp;&nbsp;' + (created.length === 1 ? 'New online order in Striven' : created.length + ' new online orders in Striven') + '</span>' +
     '</td></tr>' +
-    '<tr><td style="height:16px;line-height:16px;">&nbsp;</td></tr>' +
-    attention + created.map(block).join('') +
+    '<tr><td style="height:20px;line-height:20px;">&nbsp;</td></tr>' +
+    attention + created.map(card).join('') +
     '<tr><td style="padding:28px 28px 24px;font-size:12px;color:' + C.muted + ';">Automated notification · <a href="' + esc_(sheet) + '" style="color:' + C.muted + ';">Orders sheet</a></td></tr>' +
     '</table></td></tr></table></body></html>';
 }
@@ -320,8 +379,19 @@ function orderSummaryFromStriven_(r) {
     billTo: fmtAddress_(bill), shipTo: isPickup_(o) ? 'Pickup' : fmtAddress_(ship),
     type: named('type'), status: named('status'), rep: named('salesRep'),
     lines: lines, pretax: lines.reduce(function (s, l) { return s + l.qty * l.price; }, 0), total: money_(r['Total']),
-    partiesMissing: missing
+    partiesMissing: missing, orderDate: o.createdAt,
+    track: savedTrack_(r, { customer: Number((so.customer || {}).id) || Number(r['Striven Customer']), contact: Number((so.contact || {}).id) || want.contact,
+      billTo: Number((so.billToLocation || {}).id) || want.billToLocation, shipTo: Number((so.shipToLocation || {}).id) || want.shipToLocation, soId: soId, so: so.orderNumber || r['Striven SO'] }, isPickup_(o))
   };
+}
+
+/** The NEW/EXISTING tracking saved on the row, or a best reconstruction for orders created before it was saved. */
+function savedTrack_(r, ids, pickup) {
+  try { if (r['Details']) { const t = JSON.parse(r['Details']); t.ids = Object.assign({}, ids, t.ids || {}); return t; } } catch (e) { /* fall through */ }
+  const created = readSheet_(SHEETS.NEW_CUSTOMERS).rows.filter(function (x) { return Number(x['Customer ID']) === Number(ids.customer); })[0];
+  const how = String(r['Customer Match'] || '');
+  return { customer: created ? 'new' : 'existing', contact: created ? (/profile complete/.test(how) ? 'linked' : 'new') : 'existing',
+    billTo: created ? 'new' : 'existing', shipTo: pickup ? 'pickup' : ids.shipTo && ids.shipTo === ids.billTo ? 'same' : created ? 'new' : 'existing', ids: ids };
 }
 
 
@@ -510,7 +580,10 @@ function createCustomer_(o, data, orphanContactId) {
   if (!id) throw new Error('Striven did not return a new customer ID.');
   const out = { id: id, contactId: Number(c.primaryContact && c.primaryContact.id) || 0,
     billToId: Number(c.billToLocation && c.billToLocation.id) || 0, shipToId: Number(c.shipToLocation && c.shipToLocation.id) || 0 };
-  if (orphanContactId) { associateContact_(orphanContactId, id); out.contactId = orphanContactId; }
+  out.contactTag = out.contactId ? 'new' : '';
+  if (orphanContactId) { associateContact_(orphanContactId, id); out.contactId = orphanContactId; out.contactTag = 'linked'; }
+  if (out.billToId) LOC_CREATED_[out.billToId] = true;
+  if (out.shipToId) LOC_CREATED_[out.shipToId] = true;
   ensureMobilePhones_(id, out.contactId);
 
   // Remember the new customer at once so this customer's next order matches it.
@@ -639,9 +712,9 @@ function completeCustomer_(customerId, o) {
   if (found.ambiguous) throw new Error(found.ambiguous + '. Link the right contact in Striven, then set Status to NEW.');
   const contacts = striven_('get', '/v1/customers/' + customerId + '/contacts');
   const list = Array.isArray(contacts) ? contacts : (contacts && (contacts.data || contacts.Data)) || [];
-  if (found.orphanContactId) { associateContact_(found.orphanContactId, customerId); out.contactId = found.orphanContactId; }
-  else if (found.customerId === customerId) out.contactId = Number((list[0] || {}).id || (list[0] || {}).Id) || 0;
-  else if (list.length) out.contactId = Number(list[0].id || list[0].Id);
+  if (found.orphanContactId) { associateContact_(found.orphanContactId, customerId); out.contactId = found.orphanContactId; out.contactTag = 'linked'; }
+  else if (found.customerId === customerId) { out.contactId = Number((list[0] || {}).id || (list[0] || {}).Id) || 0; out.contactTag = 'existing'; }
+  else if (list.length) { out.contactId = Number(list[0].id || list[0].Id); out.contactTag = 'existing'; }
   else {
     const phone = phoneEntry_(o.phone || (o.customer && o.customer.phone) || ship.phone || bill.phone);
     const contact = { FirstName: (o.customer && o.customer.firstName) || String(bill.name || name).split(' ')[0],
@@ -652,6 +725,7 @@ function completeCustomer_(customerId, o) {
     out.contactId = Number(c.id || c.Id);
     if (!out.contactId) throw new Error('Striven did not return the new contact ID.');
     associateContact_(out.contactId, customerId);
+    out.contactTag = 'new';
   }
 
   // 2. Locations.
@@ -701,6 +775,7 @@ function ensureLocation_(customerId, rows, a, label, primary) {
   const id = Number(l.id || l.Id);
   if (!id) throw new Error('Striven did not return the new location ID.');
   rows.push({ id: id, address: { address1: ad.address1, postalCode: ad.postalCode } });
+  LOC_CREATED_[id] = true;
   log_('Added location ' + id + ' "' + label + '" to customer ' + customerId + '.');
   return id;
 }

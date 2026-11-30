@@ -193,7 +193,9 @@ const ctx = {
   SpreadsheetApp: { getActiveSpreadsheet: () => ss, openById: id => { assert.equal(id, '1U7dhJmUDUStamzy9qE7keWNlgmlDM-7wBxxsLPgkibU'); return strivenSs; } },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
   Utilities: { sleep() {}, base64Encode: s => Buffer.from(s).toString('base64'),
-    formatDate: (d, tz, f) => { const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); return f.replace("yyyy-MM-dd", p).replace(/'/g, ''); } },
+    formatDate: (d, tz, f) => {
+      if (f === 'MMM d, yyyy') return new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short', day: 'numeric', year: 'numeric' }).format(d);
+      const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); return f.replace("yyyy-MM-dd", p).replace(/'/g, ''); } },
   UrlFetchApp: { fetch, fetchAll: reqs => reqs.map(r => fetch(r.url, r)) },
   MailApp: { sendEmail: (to, subject, body) => mails.push(typeof to === 'object' ? to : { to, subject, body }) },
   ScriptApp: { WeekDay: { MONDAY: 'MONDAY' }, getProjectTriggers: () => triggers.map(h => ({ getHandlerFunction: () => h })), deleteTrigger: t => { triggers = triggers.filter(h => h !== t.getHandlerFunction()); },
@@ -683,9 +685,15 @@ test('Each sync run emails one formatted summary (HTML + text) of the orders it 
   const mail = mails[0];
   assert.equal(mail.to, 'ops@example.com');
   assert.match(mail.subject, /1 Shopify order\(s\) created in Striven, 1 need attention/);
-  assert.match(mail.body, /Striven SO 30001 \(https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001\)/);
+  assert.match(mail.body, /Striven SO 30001 \(https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001\) — EXISTING customer/);
   assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001"/);
-  assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/customers\/7001"[^>]*>Ann Smith</);
+  assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001"[^>]*>Open Sales Order</);
+  assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/customers\/7001"[^>]*>Open Customer</);
+  assert.match(mail.htmlBody, />EXISTING CUSTOMER</);
+  assert.match(mail.htmlBody, /Created in Striven<\/div><div[^>]*>✓ Sales order SO 30001</);
+  assert.match(mail.htmlBody, /Existing customer, contact and addresses were used/);
+  assert.equal(rows('Orders')[0]['Created in Striven'], 'Sales order SO 30001');
+  assert.deepEqual(JSON.parse(rows('Orders')[0]['Details']).customer, 'existing');
   assert.match(mail.body, /Customer: Ann Smith \(Striven 7001, matched by email\) https:\/\/acme\.striven\.com\/next\/crm#\/customers\/7001/);
   assert.equal(ctx.fmtAddress_({ address1: '691 Maclean Drive', address2: '210', city: 'Timmins', provinceCode: 'ON', zip: 'p4n7w6' }), '691 Maclean Drive #210, Timmins, ON P4N 7W6');
   assert.equal(ctx.fmtPhone_('+17059510476'), '(705) 951-0476');
@@ -719,6 +727,22 @@ test('Test email for a DONE row is built from Striven\'s sales order and the Sho
   assert.match(mails[0].htmlBody, /\$2,050\.00/);
   assert.match(striven.alerted, /Test email sent/);
   assert.equal(striven.salesOrders.length, created, 'read-only: nothing created');
+});
+
+test('New customer: email says NEW CUSTOMER and lists everything created', () => {
+  live(); ctx.CONFIG.STRIVEN_WEB_URL = 'https://acme.striven.com';
+  order({ email: 'new@example.com', phone: '4165457025', customer: { firstName: 'Neil', lastName: 'New' },
+    billingAddress: { name: 'Neil New', address1: '6673 Snow Goose Lane', city: 'Mississauga', provinceCode: 'ON', zip: 'L5N 5H8', countryCodeV2: 'CA' },
+    shippingAddress: { name: 'Neil New', address1: '1521 Rawlings Drive', city: 'Pickering', provinceCode: 'ON', zip: 'L1V 5A6', countryCodeV2: 'CA' } });
+  mails = [];
+  ctx.syncOrders();
+  const html = mails[0].htmlBody;
+  assert.match(html, />NEW CUSTOMER</);
+  const createdText = rows('Orders')[0]['Created in Striven'];
+  assert.match(createdText, /^Customer #8001 Neil New \| Contact #\d+ \| Bill-to location #\d+ \| Ship-to location #\d+ \| Sales order SO 30001$/);
+  assert.equal((html.match(/>NEW</g) || []).length, 4, 'customer, contact, bill-to and ship-to tagged NEW');
+  fs.writeFileSync(path.join(require('os').tmpdir(), 'ssb-email-new.html'), html);
+  ctx.CONFIG.STRIVEN_WEB_URL = '';
 });
 
 console.log('TOTAL ' + passed + ' passed');
