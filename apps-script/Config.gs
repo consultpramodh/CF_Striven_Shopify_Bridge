@@ -60,7 +60,13 @@ const CONFIG = {
   TEMPLATE_CUSTOMER_ID: 61836,       // web customer staff created; new customers copy its status
   PHONE_TYPE_ID: 1,                  // Striven phone type for new customers and contacts: 1 Mobile, 2 Work, 3 Home, 4 Fax
   PHONE_TYPE_NAME: 'Mobile',         // used only when PHONE_TYPE_ID is 0 (looked up by name)
-  SHIPPING_ITEM_ID: 1,               // Striven item (Id from its Striven page URL .../items/<Id>) used for Shopify shipping; 0 = none
+  // Delivery item for the Shopify shipping charge, by sales order type (type name starts with the key).
+  // Values: a Striven Item Number (looked up in the items tab) or an Item Id (from .../items/<Id>, checked live).
+  SHIPPING_ITEM_BY_TYPE: { 'Fireplace': 'FIREPLACE DELIVERY', 'BBQ': 'BBQ Delivery' },
+  SHIPPING_ITEM_ID: 1,               // fallback delivery item (Id) for other types; 0 = none
+  // Custom fields set on every new customer: field Id and the answer (list choice name, or the value).
+  NEW_CUSTOMER_CUSTOM_FIELDS: [{ id: 694, answer: 'Yes' }],   // 694 = consent for marketing emails (needed for order notifications)
+  TAX_TOLERANCE: 0.05,               // Striven vs Shopify total difference allowed before the email flags it
   TAG_SHOPIFY_ORDERS: true           // add "striven-so-<number>" to the Shopify order (needs write_orders)
 };
 

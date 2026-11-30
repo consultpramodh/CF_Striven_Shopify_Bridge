@@ -8,7 +8,7 @@ A small Google Apps Script project bound to a Google Sheet, for Classic Fireplac
 | `apps-script/PriceSync.gs` | Feature 1: price sync |
 | `apps-script/OrderSync.gs` | Feature 2: order sync |
 | `apps-script/Menu.gs` | Menu and one-click setup |
-| `tests/bridge.test.cjs` | 18 offline tests (`node tests/bridge.test.cjs`) |
+| `tests/bridge.test.cjs` | 46 offline tests (`node tests/bridge.test.cjs`) |
 
 ## Feature 1: Price sync
 
@@ -31,7 +31,11 @@ Every hour, newly paid Shopify orders are added to the **Orders** sheet. Each on
 - **Customer:** found in the Striven customer and location data by **email**, then **phone**, then **address** (street plus postal code).
   - No match: a new Striven customer is created and recorded in **Created Customers**, so the customer's next order matches it.
   - Several matches: the order is marked **NEEDS ATTENTION** and you're emailed. Type the right Striven Customer ID in the sheet and set the Status back to `NEW`.
-- **Sales order:** named "Online Order #<number>", with each line matched to a Striven item by SKU. The order type follows the highest-value line's ItemCategory (Hearth uses example SO 28153, BBQ uses example SO 25232). The Shopify order is then tagged `striven-so-<number>`.
+- **New customers** get marketing consent (custom field 694) = **Yes**, so they receive order notifications. Region is left blank.
+- **Sales order:** named "Online Order #<number>", with each line matched to a Striven item by SKU. A line with no SKU (or one not in Striven) is matched by **Striven Item Name**, ignoring case, ™/®, the brand prefix and a trailing "(CODE)". It is used only when exactly one item matches, and is flagged "matched by name — please check" in the sheet and the email.
+- **Shipping** goes on the delivery item for the order's type (`CONFIG.SHIPPING_ITEM_BY_TYPE`: Fireplace → FIREPLACE DELIVERY, BBQ → BBQ Delivery; an Item Number from the items tab, or an Item Id). Other types use `SHIPPING_ITEM_ID`.
+- **Tax check:** after creating the order, the Striven total is read back and compared with the Shopify total. The email shows ✓ when they match within $0.05, or ! with the difference.
+- Cancellations and refunds after an order is in Striven are handled by hand. The order type follows the highest-value line's ItemCategory (Hearth uses example SO 28153, BBQ uses example SO 25232). The Shopify order is then tagged `striven-so-<number>`.
 
 `CONFIG.ORDER_MODE = 'TEST'` (the default) writes nothing. Instead, the sheet shows what *would* happen for each order.
 

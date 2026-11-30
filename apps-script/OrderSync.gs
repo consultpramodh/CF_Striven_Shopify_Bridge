@@ -94,20 +94,23 @@ function processOrder_(t, r, data) {
   const lines = [], missing = [];
   o.lineItems.nodes.forEach(function (l) {
     if (!l.currentQuantity) return;
-    const ids = data.itemsBySku[sku_(l.sku)] || [];
-    if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items)' : ' (not in Striven)')); return; }
+    let ids = data.itemsBySku[sku_(l.sku)] || [], byName = false;
+    // No SKU (or SKU not in Striven): match the Striven Item Name instead, and flag it so it can be checked.
+    if (!ids.length) { ids = itemsByName_(l, data); byName = ids.length === 1; }
+    if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items)' : ' (not in Striven by SKU or name)')); return; }
     const it = data.itemsById[ids[0]] || {};
-    lines.push({ itemId: ids[0], category: it.category || '', description: String(it.name || l.name).trim(), qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable });
+    lines.push({ itemId: ids[0], category: it.category || '', description: String(it.name || l.name).trim(), qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable,
+      matchedByName: byName, shopifyName: l.name });
   });
   const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
   let shippingNote = '';
-  if (shipping > 0) {
-    const shipItem = shippingItem_(data);
-    if (!CONFIG.SHIPPING_ITEM_ID) missing.push('shipping ' + shipping.toFixed(2) + ' (set CONFIG.SHIPPING_ITEM_ID)');
-    else if (!shipItem) missing.push('shipping item Id ' + CONFIG.SHIPPING_ITEM_ID + ' not found in Striven');
+  if (shipping > 0 && !missing.length) {
+    const typeName = exampleOrder_(exampleSalesOrderFor_(lines, data)).type.name;
+    const ship = deliveryItem_(typeName, data);
+    if (ship.error) missing.push('shipping ' + shipping.toFixed(2) + ': ' + ship.error);
     else {
-      lines.push({ itemId: CONFIG.SHIPPING_ITEM_ID, description: String(shipItem.name || 'Shipping').trim(), qty: 1, price: shipping, isShipping: true });
-      shippingNote = ', incl. shipping ' + shipping.toFixed(2) + ' on item ' + CONFIG.SHIPPING_ITEM_ID + ' "' + shipItem.name.trim() + '"';
+      lines.push({ itemId: ship.id, description: String(ship.name || 'Shipping').trim(), qty: 1, price: shipping, isShipping: true });
+      shippingNote = ', incl. shipping ' + shipping.toFixed(2) + ' on "' + String(ship.name).trim() + '" (item ' + ship.id + ', for ' + typeName + ')';
     }
   }
   if (missing.length) return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Unmatched: ' + missing.join(', '), 'Updated': new Date() });
@@ -131,11 +134,12 @@ function processOrder_(t, r, data) {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
       'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' + (incompleteCreatedCustomers_()[match.id] ? '; would complete its profile: ' + profilePlan_(o) : '')
         : 'Would create new customer "' + customerName_(o) + '" with ' + profilePlan_(o) + (orphanContactId ? ' (linking existing contact ' + orphanContactId + ')' : ''),
-      'Message': 'Would create "Online Order ' + o.name + '" (' + STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] + ', not invoiced, ' + contactPlan_(match, o, orphanContactId) + ', ' + addressPlan_(o) + ') with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeOrderFields_(o, exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
+      'Message': nameMatchNote_(lines) + 'Would create "Online Order ' + o.name + '" (' + STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] + ', not invoiced, ' + contactPlan_(match, o, orphanContactId) + ', ' + addressPlan_(o) + ') with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeOrderFields_(o, exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
     });
   }
 
-  const ex = exampleOrder_(exampleSalesOrderFor_(lines, data)); templateCustomer_(); orderCustomFields_(o, ex); // fail on missing settings before anything is created
+  const ex = exampleOrder_(exampleSalesOrderFor_(lines, data)); templateCustomer_(); orderCustomFields_(o, ex);
+  if (!match.id) newCustomerCustomFields_(); // fail on missing settings before anything is created
   updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
   LOC_CREATED_ = {};
   let customerId = match.id, how = match.how, profile = null;
@@ -182,7 +186,8 @@ function processOrder_(t, r, data) {
     lines: lines.map(function (l) { return { qty: l.qty, description: l.description, price: l.price }; }), status: STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID], contactName: '',
     pretax: subtotal, total: money_(r['Total']), contactId: contact.id,
     billTo: fmtAddress_(bill), shipTo: isPickup_(o) ? 'Pickup' : fmtAddress_(ship),
-    partiesMissing: parties.missing, track: track
+    partiesMissing: parties.missing, track: track, strivenTotal: parties.orderTotal,
+    nameMatches: lines.filter(function (l) { return l.matchedByName; }).map(function (l) { return { shopify: l.shopifyName, striven: l.description, id: l.itemId }; })
   };
   updateRow_(t, r, { 'Created in Striven': createdList_(summary).join(' | '), 'Details': JSON.stringify(track) });
   return summary;
@@ -276,6 +281,13 @@ function ordersHtml_(created, problems) {
       '</td>' +
       '<td width="110" align="right" style="vertical-align:top;padding-top:2px;">' + tag(kind) + '</td></tr>';
   };
+  const taxLine = function (c) {
+    if (c.strivenTotal === null || c.strivenTotal === undefined || c.total === null || c.total === undefined) return '';
+    const diff = Math.round((c.strivenTotal - c.total) * 100) / 100;
+    const same = Math.abs(diff) <= (CONFIG.TAX_TOLERANCE || 0.05);
+    return '<div style="margin-top:6px;font-size:13px;color:' + (same ? C.ok : C.warn) + ';">' + (same ? '✓ Striven total ' + cad_(c.strivenTotal) + ' matches Shopify (tax included)'
+      : '! Striven total ' + cad_(c.strivenTotal) + ' vs Shopify ' + cad_(c.total) + ' (' + (diff > 0 ? '+' : '') + cad_(diff).replace('$-', '-$') + ') — check the tax on the sales order') + '</div>';
+  };
   const card = function (c, i) {
     const t = c.track || {}, ids = t.ids || {};
     const isNew = t.customer === 'new';
@@ -318,6 +330,9 @@ function ordersHtml_(created, problems) {
         (t.customer !== 'new' && createdItems.length === 1 ? '<div style="font-size:12px;color:' + C.muted + ';margin-top:4px;">Existing customer, contact and addresses were used.</div>' : '') +
       '</div>' +
       '<div style="margin-top:12px;font-size:13px;color:' + (ok ? C.ok : C.warn) + ';">' + (ok ? '✓ Contact, bill-to and ship-to confirmed on the sales order' : '! Striven did not keep ' + esc_(c.partiesMissing.join(', ')) + ' — use “Re-apply contact & addresses”') + '</div>' +
+      taxLine(c) +
+      (c.nameMatches && c.nameMatches.length ? '<div style="margin-top:6px;font-size:13px;color:' + C.warn + ';">! Matched by item name (no SKU) — please check: ' +
+        esc_(c.nameMatches.map(function (n) { return '“' + n.shopify + '” = “' + n.striven + '” #' + n.id; }).join('; ')) + '</div>' : '') +
     '</td></tr>';
   };
   const attention = problems.length
@@ -379,7 +394,7 @@ function orderSummaryFromStriven_(r) {
     billTo: fmtAddress_(bill), shipTo: isPickup_(o) ? 'Pickup' : fmtAddress_(ship),
     type: named('type'), status: named('status'), rep: named('salesRep'),
     lines: lines, pretax: lines.reduce(function (s, l) { return s + l.qty * l.price; }, 0), total: money_(r['Total']),
-    partiesMissing: missing, orderDate: o.createdAt,
+    partiesMissing: missing, orderDate: o.createdAt, strivenTotal: money_(so.orderTotal),
     track: savedTrack_(r, { customer: Number((so.customer || {}).id) || Number(r['Striven Customer']), contact: Number((so.contact || {}).id) || want.contact,
       billTo: Number((so.billToLocation || {}).id) || want.billToLocation, shipTo: Number((so.shipToLocation || {}).id) || want.shipToLocation, soId: soId, so: so.orderNumber || r['Striven SO'] }, isPickup_(o))
   };
@@ -402,7 +417,7 @@ function fetchShopifyOrder_(orderId) {
     'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } shippingLines(first: 5) { nodes { title } } ' +
-    'lineItems(first: 100) { nodes { sku name currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: orderId }).order;
+    'lineItems(first: 100) { nodes { sku name title vendor currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: orderId }).order;
 }
 
 /**
@@ -415,6 +430,7 @@ function applyOrderParties_(soId, want) {
   const differs = function (so) { return fields.filter(function (f) { return Number(((so || {})[f] || {}).id) !== Number(want[f]); }); };
   let so = striven_('get', '/v1/sales-orders/' + soId) || {};
   let missing = differs(so), updated = false;
+  const total = function () { const v = money_(so.orderTotal !== undefined ? so.orderTotal : so.OrderTotal); return v; };
   if (missing.length) {
     fields.forEach(function (f) { so[f] = { id: want[f] }; });
     so.id = Number(soId);
@@ -428,7 +444,7 @@ function applyOrderParties_(soId, want) {
     missing = differs(so);
   }
   log_('Sales order ' + soId + ': contact/bill-to/ship-to ' + (missing.length ? 'still missing ' + missing.join(', ') : (updated ? 'set by update' : 'kept on create')) + '.');
-  return { updated: updated, missing: missing };
+  return { updated: updated, missing: missing, orderTotal: total() };
 }
 
 /**
@@ -455,22 +471,52 @@ function reapplyContactAndAddresses() {
   SpreadsheetApp.getUi().alert(text);
 }
 
+/** "Matched by name: <Shopify name> = <Striven name> (#id). " for lines matched without a SKU. */
+function nameMatchNote_(lines) {
+  const m = lines.filter(function (l) { return l.matchedByName; });
+  return m.length ? 'Matched by name — please check: ' + m.map(function (l) { return '"' + l.shopifyName + '" = Striven "' + l.description + '" (#' + l.itemId + ')'; }).join('; ') + '. ' : '';
+}
+
+/** Normalised item name for matching: case, ™/®, punctuation and a trailing "(CODE)" ignored. */
+function nameKey_(v) {
+  return String(v || '').toLowerCase().replace(/[™®©]/g, '').replace(/\s*\([^()\s]+\)\s*$/, '')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** Striven items whose name matches the Shopify line: full name, then without the brand prefix, then the product title. */
+function itemsByName_(l, data) {
+  const vendor = nameKey_(l.vendor);
+  const tries = [l.name, l.title];
+  [l.name, l.title].forEach(function (n) { const k = nameKey_(n); if (vendor && k.indexOf(vendor + ' ') === 0) tries.push(k.slice(vendor.length + 1)); });
+  for (let i = 0; i < tries.length; i++) {
+    const ids = data.itemsByName[nameKey_(tries[i])] || [];
+    if (ids.length) return ids;
+  }
+  return [];
+}
+
 /**
- * The shipping item. Service items are often left out of the Striven items report,
- * so when it is not in the tab, ask Striven for it directly (read-only, once per run).
+ * Delivery item for the Shopify shipping charge: CONFIG.SHIPPING_ITEM_BY_TYPE by sales order type name
+ * (Item Number from the items tab, or Item Id checked live), else CONFIG.SHIPPING_ITEM_ID. Returns {id, name} | {error}.
  */
-function shippingItem_(data) {
-  const id = CONFIG.SHIPPING_ITEM_ID;
-  if (!id) return null;
-  if (data.itemsById[id]) return data.itemsById[id];
-  if (data.shippingLookupDone) return null;
-  data.shippingLookupDone = true;
-  try {
-    const it = striven_('get', '/v1/items/' + id);
-    const liveId = Number(it && (it.id || it.Id));
-    if (liveId === id) data.itemsById[id] = { id: id, name: String(it.name || it.Name || it.itemName || 'Item ' + id) };
-  } catch (e) { log_('Shipping item ' + id + ' lookup: ' + e.message); }
-  return data.itemsById[id] || null;
+function deliveryItem_(typeName, data) {
+  const map = CONFIG.SHIPPING_ITEM_BY_TYPE || {};
+  const key = Object.keys(map).filter(function (k) { return String(typeName || '').toLowerCase().indexOf(k.toLowerCase()) === 0; })[0];
+  const want = key ? map[key] : CONFIG.SHIPPING_ITEM_ID;
+  if (!want) return { error: 'no delivery item set for type "' + typeName + '" (CONFIG.SHIPPING_ITEM_BY_TYPE)' };
+  if (/^\d+$/.test(String(want))) {
+    const id = Number(want);
+    if (data.itemsById[id]) return data.itemsById[id];
+    data.itemLookups = data.itemLookups || {};
+    if (data.itemLookups[id] === undefined) {
+      try { const it = striven_('get', '/v1/items/' + id); data.itemLookups[id] = Number(it && (it.id || it.Id)) === id ? { id: id, name: String(it.name || it.Name || 'Item ' + id) } : null; }
+      catch (e) { data.itemLookups[id] = null; log_('Delivery item ' + id + ' lookup: ' + e.message); }
+    }
+    return data.itemLookups[id] || { error: 'delivery item Id ' + id + ' not found in Striven' };
+  }
+  const ids = data.itemsBySku[sku_(want)] || [];
+  if (ids.length === 1) return data.itemsById[ids[0]];
+  return { error: 'delivery item "' + want + '" ' + (ids.length ? 'matches ' + ids.length + ' Striven items' : 'is not in the Striven items tab; use its Item Id instead (from its Striven page link)') + ' for type "' + typeName + '"' };
 }
 
 
@@ -483,10 +529,12 @@ const NEW_CUSTOMER_HEADERS = ['Customer ID', 'Name', 'Email', 'Phone', 'Address 
  * (kept in "Created Customers" until the Striven data catches up).
  */
 function loadStrivenLookups_() {
-  const data = { itemsBySku: {}, itemsById: {}, byEmail: {}, byPhone: {}, byAddress: {} };
+  const data = { itemsBySku: {}, itemsById: {}, itemsByName: {}, byEmail: {}, byPhone: {}, byAddress: {} };
   const add = function (map, key, id) { if (!key || !id) return; map[key] = map[key] || []; if (map[key].indexOf(id) === -1) map[key].push(id); };
   const all = strivenItems_();
   all.forEach(function (it) { if (it.id) data.itemsById[it.id] = it; });
+  data.itemsByName = {};
+  all.forEach(function (it) { const k = nameKey_(it.name); if (k && it.id) add(data.itemsByName, k, it.id); });
   const items = strivenItemsBySku_(all);
   Object.keys(items).forEach(function (k) { items[k].forEach(function (it) { add(data.itemsBySku, k, it.id); }); });
 
@@ -567,6 +615,8 @@ function createCustomer_(o, data, orphanContactId) {
   const phone = phone_(o.phone || (o.customer && o.customer.phone) || ship.phone || bill.phone);
   const body = { FirstName: first, LastName: last, IsConsumerAccount: !company, Status: { Id: tpl.statusId } };
   if (company) body.CustomerName = company;
+  const cf = newCustomerCustomFields_();
+  if (cf.length) body.CustomFields = cf;
   if (!orphanContactId && email_(o.email)) body.Email = email_(o.email);
   if (phone) { body.CountryDialCode = 1; body.Phone = formatPhone_(phone); }
   if (bill.address1) {
@@ -596,6 +646,34 @@ function createCustomer_(o, data, orphanContactId) {
   sh.appendRow([id, customerName_(o), o.email || '', phone, ship.address1 || '', ship.zip || '', new Date(), o.name]);
   markProfileComplete_(id, out);
   log_('Created Striven customer ' + id + ' for ' + o.name + ' (contact ' + (out.contactId || '-') + ', bill-to ' + (out.billToId || '-') + ', ship-to ' + (out.shipToId || '-') + ').');
+  return out;
+}
+
+/**
+ * CONFIG.NEW_CUSTOMER_CUSTOM_FIELDS as Striven custom field values. List fields use the id of the choice named
+ * by `answer` (definitions read from the template customer's custom fields, then cached).
+ */
+function newCustomerCustomFields_() {
+  const wanted = CONFIG.NEW_CUSTOMER_CUSTOM_FIELDS || [];
+  if (!wanted.length) return [];
+  const p = PropertiesService.getScriptProperties(), key = 'NEW_CUSTOMER_CF_' + CONFIG.TEMPLATE_CUSTOMER_ID + '_' + JSON.stringify(wanted);
+  if (p.getProperty(key)) return JSON.parse(p.getProperty(key));
+  const defs = striven_('get', '/v1/customers/' + CONFIG.TEMPLATE_CUSTOMER_ID + '/custom-fields') || [];
+  const list = Array.isArray(defs) ? defs : (defs.data || defs.Data || []);
+  const out = wanted.map(function (w) {
+    const def = list.filter(function (d) { return Number(d.id || d.Id) === Number(w.id); })[0];
+    if (!def) throw new Error('Customer custom field ' + w.id + ' not found on template customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + '.');
+    const sourceId = Number(def.sourceId || def.SourceId) || 0;
+    let value = String(w.answer);
+    if (sourceId) {
+      const choice = listItems_(sourceId).filter(function (i) { return i.name.trim().toLowerCase() === String(w.answer).trim().toLowerCase(); })[0];
+      if (!choice) throw new Error('Customer custom field ' + w.id + ' (' + (def.name || def.Name) + ') has no choice "' + w.answer + '".');
+      value = String(choice.id);
+    }
+    return { Id: Number(w.id), Value: value };
+  });
+  p.setProperty(key, JSON.stringify(out));
+  log_('New customers get custom fields: ' + wanted.map(function (w) { return w.id + ' = ' + w.answer; }).join(', ') + '.');
   return out;
 }
 
