@@ -291,7 +291,7 @@ test('LIVE: existing customer → sales order, Shopify tagged', () => {
   const r = rows('Orders')[0];
   assert.equal(r.Status, 'DONE'); assert.equal(r['Striven SO'], '30001'); assert.equal(r['Striven Customer'], 7001);
   const so = striven.salesOrders[0];
-  assert.deepEqual(so.customer, { id: 7001 }); assert.match(so.customerPONumber, /^#\d+$/); assert.equal(so.orderName, 'Online Order ' + so.customerPONumber);
+  assert.deepEqual(so.customer, { id: 7001 }); assert.equal(so.customerPONumber, undefined, 'customer PO# left blank'); assert.match(so.orderName, /^Online Order #\d+$/);
   assert.deepEqual(so.status, { id: 22 }); assert.equal(so.invoiceStatus, undefined);
   assert.match(so.internalNotes.notesText, /Shopify tax: 266.50/); assert.match(so.internalNotes.notesText, /ann@example.com/);
   assert.deepEqual(so.type, { id: 8 }, 'fireplace (Hearth) is the highest-value line → Hearth example 28153');

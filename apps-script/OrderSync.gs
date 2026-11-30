@@ -504,7 +504,6 @@ function salesOrderPayload_(o, customerId, lines, ex) {
     customer: { id: customerId },
     status: { id: CONFIG.SALES_ORDER_STATUS_ID },
     orderDate: Utilities.formatDate(new Date(o.createdAt), Session.getScriptTimeZone(), "yyyy-MM-dd'T'00:00:00"),
-    customerPONumber: o.name,
     customerNotes: { notesText: o.note || '' },
     internalNotes: { notesText: internalNotes_(o) },
     lineItems: lines.map(function (l) {
