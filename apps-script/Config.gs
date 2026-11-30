@@ -47,6 +47,8 @@ const CONFIG = {
   ORDERS_PER_RUN: 10,
   SALES_ORDER_STATUS_ID: 19,         // Striven status for new sales orders (19 = Quoted)
   SALES_ORDER_TYPE_ID: 0,            // Striven sales order type Id (0 = Striven's default)
+  NEW_CUSTOMER_STATUS_ID: 0,         // Striven status for customers created from Shopify (0 = copy from the template customer)
+  TEMPLATE_CUSTOMER_ID: 1,           // existing customer whose status new customers copy
   SHIPPING_ITEM_ID: 1,               // Striven item (Id from its Striven page URL .../items/<Id>) used for Shopify shipping; 0 = none
   TAG_SHOPIFY_ORDERS: true           // add "striven-so-<number>" to the Shopify order (needs write_orders)
 };

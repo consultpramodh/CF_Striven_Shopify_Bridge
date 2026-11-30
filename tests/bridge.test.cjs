@@ -76,6 +76,8 @@ function shopifyApi({ query, variables: v }) {
 function strivenApi(method, url, body) {
   if (url.startsWith('https://report.')) { const i = Number(url.match(/pageindex=(\d+)/)[1]); return res(200, striven.reportPages[i]); }
   if (method === 'get' && /\/v1\/items\/\d+$/.test(url)) { const id = Number(url.split('/').pop()); return id === 1 ? res(200, { id: 1, name: 'Delivery Charge' }) : res(404, 'not found'); }
+  if (method === 'get' && /\/v1\/customers\/1$/.test(url)) { striven.templateReads = (striven.templateReads || 0) + 1; return res(200, { id: 1, name: 'Template', status: { id: 3, name: 'Active' } }); }
+  if (method === 'post' && url.endsWith('/v1/customers') && !body.status) return res(400, { message: 'Customer Status is required' });
   if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
   if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(striven.next++) }); }
   throw Error('unmocked Striven ' + method + ' ' + url);
@@ -222,8 +224,9 @@ test('No match → new customer created once, and remembered for the next order'
   order({ email: 'NEW@example.com' });
   ctx.syncOrders();
   assert.equal(striven.customersCreated.length, 1);
-  assert.deepEqual(striven.customersCreated[0], { name: 'Neil New', isConsumerAccount: true,
+  assert.deepEqual(striven.customersCreated[0], { name: 'Neil New', isConsumerAccount: true, status: { id: 3 },
     primaryAddress: { address1: '9 Oak Ave', address2: '', city: 'Ottawa', state: '', postalCode: 'K1A 0B1', country: '' } });
+  assert.equal(striven.templateReads, 1, 'status copied from customer 1 once, then cached');
   assert.deepEqual(rows('Orders').map(r => r['Striven Customer']), [8001, 8001]);
   assert.equal(rows('Orders')[1]['Customer Match'], 'matched by email');
   assert.deepEqual(rows('Created Customers').map(r => [r['Customer ID'], r.Email]), [[8001, 'new@example.com']]);

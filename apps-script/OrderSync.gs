@@ -203,7 +203,9 @@ function matchCustomer_(o, data) {
 }
 
 function createCustomer_(o, data) {
-  const c = striven_('post', '/v1/customers', customerPayload_(o));
+  const body = customerPayload_(o);
+  body.status = { id: newCustomerStatusId_() };
+  const c = striven_('post', '/v1/customers', body);
   const id = Number(c && (c.Id || c.id));
   if (!id) throw new Error('Striven did not return a new customer ID.');
   // Remember the new customer at once so this customer's next order matches it.
@@ -216,6 +218,22 @@ function createCustomer_(o, data) {
   const sh = ss.getSheetByName(SHEETS.NEW_CUSTOMERS) || writeSheet_(SHEETS.NEW_CUSTOMERS, NEW_CUSTOMER_HEADERS, []);
   sh.appendRow([id, customerName_(o), o.email || '', o.phone || a.phone || '', a.address1 || '', a.zip || '', new Date(), o.name]);
   log_('Created Striven customer ' + id + ' for ' + o.name);
+  return id;
+}
+
+
+/** Striven requires a customer status: the configured one, or the template customer's (read once, then cached). */
+function newCustomerStatusId_() {
+  if (CONFIG.NEW_CUSTOMER_STATUS_ID) return CONFIG.NEW_CUSTOMER_STATUS_ID;
+  const p = PropertiesService.getScriptProperties();
+  const key = 'CUSTOMER_STATUS_FROM_' + CONFIG.TEMPLATE_CUSTOMER_ID;
+  if (p.getProperty(key)) return Number(p.getProperty(key));
+  const t = striven_('get', '/v1/customers/' + CONFIG.TEMPLATE_CUSTOMER_ID);
+  const st = t && (t.status || t.Status);
+  const id = Number(st && (st.id || st.Id));
+  if (!id) throw new Error('Template customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + ' has no status; set CONFIG.NEW_CUSTOMER_STATUS_ID.');
+  p.setProperty(key, String(id));
+  log_('New customers will use status ' + id + ' "' + (st.name || st.Name || '') + '" (copied from customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + ').');
   return id;
 }
 
