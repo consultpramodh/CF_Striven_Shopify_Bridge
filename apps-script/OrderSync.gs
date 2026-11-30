@@ -1,0 +1,240 @@
+/**
+ * OrderSync.gs — Feature 2: Shopify order → Striven customer (existing or new) → Striven sales order.
+ *
+ * syncOrders() runs every 15 minutes:
+ *   1. Adds newly paid Shopify orders to the "Orders" sheet as NEW.
+ *   2. For each NEW order: finds the Striven customer by email, then phone, then address
+ *      (street + postal code). One match = existing customer. No match = new customer.
+ *      More than one match = NEEDS ATTENTION (type the right ID in "Striven Customer", set Status to NEW).
+ *   3. Maps each line to a Striven item by SKU and creates the sales order.
+ *
+ * CONFIG.ORDER_MODE = 'TEST' writes nothing: the sheet shows what WOULD be created.
+ * To retry an order, fix the problem and set its Status back to NEW.
+ */
+
+const ORDER_HEADERS = ['Shopify Order', 'Created', 'Customer', 'Email', 'Total', 'Status', 'Striven Customer',
+  'Customer Match', 'Striven SO', 'Message', 'Updated', 'Order ID'];
+
+
+function syncOrders() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return;
+  try {
+    importNewOrders_();
+    const t = readSheet_(SHEETS.ORDERS);
+    // An order left IN PROGRESS means a run stopped mid-create: never retry it blindly.
+    t.rows.filter(function (r) { return r['Status'] === 'IN PROGRESS'; }).forEach(function (r) {
+      updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Run was interrupted. Check Striven for this order before setting Status to NEW.', 'Updated': new Date() });
+    });
+    const todo = t.rows.filter(function (r) { return r['Status'] === 'NEW'; }).slice(0, CONFIG.ORDERS_PER_RUN);
+    if (!todo.length) return;
+    const data = loadStrivenLookups_();
+    const problems = [];
+    todo.forEach(function (r) {
+      try { processOrder_(t, r, data); }
+      catch (e) { updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': e.message.slice(0, 500), 'Updated': new Date() }); }
+      if (r['Status'] === 'NEEDS ATTENTION') problems.push(r['Shopify Order'] + ': ' + r['Message']);
+    });
+    if (problems.length) notify_(problems.length + ' Shopify order(s) need attention', problems);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Adds paid orders updated since the last run. Uses updated_at so orders paid later are caught. */
+function importNewOrders_() {
+  const p = PropertiesService.getScriptProperties();
+  const start = CONFIG.ORDER_START_DATE ? new Date(CONFIG.ORDER_START_DATE).toISOString() : new Date(Date.now() - 3 * 86400000).toISOString();
+  const since = p.getProperty('ORDER_CURSOR') || start;
+  const t = readSheet_(SHEETS.ORDERS).sheet ? readSheet_(SHEETS.ORDERS) : { rows: [] };
+  const known = {};
+  t.rows.forEach(function (r) { known[r['Order ID']] = true; });
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEETS.ORDERS) || writeSheet_(SHEETS.ORDERS, ORDER_HEADERS, []);
+  let after = null, newest = since;
+  do {
+    const conn = shopify_('query($q: String!, $after: String) { orders(first: 50, after: $after, sortKey: UPDATED_AT, query: $q) { nodes { id name createdAt updatedAt test cancelledAt displayFinancialStatus email customer { firstName lastName } totalPriceSet { shopMoney { amount } } } pageInfo { hasNextPage endCursor } } }',
+      { q: "updated_at:>='" + since + "'", after: after }).orders;
+    conn.nodes.forEach(function (o) {
+      if (o.updatedAt > newest) newest = o.updatedAt;
+      const paid = o.displayFinancialStatus === 'PAID' || o.displayFinancialStatus === 'PARTIALLY_PAID';
+      if (known[o.id] || !paid || o.test || o.cancelledAt || o.createdAt < start) return;
+      known[o.id] = true;
+      sh.appendRow(ORDER_HEADERS.map(function (h) {
+        return { 'Shopify Order': o.name, 'Created': o.createdAt, 'Customer': [o.customer && o.customer.firstName, o.customer && o.customer.lastName].filter(Boolean).join(' '),
+          'Email': o.email || '', 'Total': money_(o.totalPriceSet.shopMoney.amount), 'Status': 'NEW', 'Updated': new Date(), 'Order ID': o.id }[h] || '';
+      }));
+    });
+    after = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+  } while (after);
+  p.setProperty('ORDER_CURSOR', newest);
+}
+
+function processOrder_(t, r, data) {
+  const o = shopify_('query($id: ID!) { order(id: $id) { id name createdAt email phone note cancelledAt ' +
+    'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
+    'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
+    'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } ' +
+    'lineItems(first: 100) { nodes { sku name currentQuantity discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: r['Order ID'] }).order;
+  if (!o || o.cancelledAt) return updateRow_(t, r, { 'Status': 'SKIPPED', 'Message': 'Cancelled in Shopify.', 'Updated': new Date() });
+
+  // Lines → Striven items by SKU.
+  const lines = [], missing = [];
+  o.lineItems.nodes.forEach(function (l) {
+    if (!l.currentQuantity) return;
+    const ids = data.itemsBySku[sku_(l.sku)] || [];
+    if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items)' : ' (not in Striven)')); return; }
+    lines.push({ itemId: ids[0], description: l.name, qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount) });
+  });
+  const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
+  if (shipping > 0) {
+    if (!CONFIG.SHIPPING_ITEM_ID) missing.push('shipping ' + shipping.toFixed(2) + ' (set CONFIG.SHIPPING_ITEM_ID)');
+    else lines.push({ itemId: CONFIG.SHIPPING_ITEM_ID, description: 'Shipping', qty: 1, price: shipping });
+  }
+  if (missing.length) return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Unmatched: ' + missing.join(', '), 'Updated': new Date() });
+
+  // Customer: a typed-in Striven Customer ID wins; otherwise match.
+  const typed = String(r['Striven Customer'] || '').trim();
+  const match = /^\d+$/.test(typed) ? { id: Number(typed), how: 'entered manually' } : matchCustomer_(o, data);
+  if (match.ambiguous) return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Customer Match': match.ambiguous, 'Message': match.ambiguous + '. Type the correct Striven Customer ID in "Striven Customer" and set Status to NEW.', 'Updated': new Date() });
+  const subtotal = lines.reduce(function (s, l) { return s + l.qty * l.price; }, 0);
+
+  if (CONFIG.ORDER_MODE !== 'LIVE') {
+    return updateRow_(t, r, {
+      'Status': 'TESTED', 'Striven Customer': match.id || '',
+      'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' : 'Would create new customer: ' + customerName_(o),
+      'Message': 'Would create SO with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date()
+    });
+  }
+
+  updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
+  let customerId = match.id, how = match.how;
+  if (!customerId) {
+    customerId = createCustomer_(o, data);
+    how = 'new customer created';
+  }
+  updateRow_(t, r, { 'Striven Customer': customerId, 'Customer Match': how });
+  const so = striven_('post', '/v1/sales-orders', salesOrderPayload_(o, customerId, lines));
+  const soNumber = so && (so.OrderNumber || so.Number || so.Id);
+  if (!soNumber) throw new Error('Striven did not return a sales order number. Check Striven before retrying.');
+  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
+  if (CONFIG.TAG_SHOPIFY_ORDERS) {
+    try { shopify_('mutation($id: ID!, $t: [String!]!) { tagsAdd(id: $id, tags: $t) { userErrors { message } } }', { id: o.id, t: ['striven-so-' + soNumber] }); }
+    catch (e) { log_('Could not tag ' + o.name + ' (needs write_orders scope): ' + e.message); }
+  }
+}
+
+
+/* ---------------- Customer matching ---------------- */
+
+/** Loads Striven items, customers and locations from the report sheets into lookup maps. */
+function loadStrivenLookups_() {
+  const data = { itemsBySku: {}, byEmail: {}, byPhone: {}, byAddress: {} };
+  const add = function (map, key, id) { if (!key || !id) return; map[key] = map[key] || []; if (map[key].indexOf(id) === -1) map[key].push(id); };
+  readSheet_(SHEETS.ITEMS).rows.forEach(function (r) {
+    add(data.itemsBySku, sku_(pick_(r, ['ItemNumber', 'Item Number', 'SKU'])), Number(pick_(r, ['ItemID', 'Item ID', 'ItemId', 'Id'])));
+  });
+  const customers = readSheet_(SHEETS.CUSTOMERS).rows;
+  if (!customers.length) throw new Error('"' + SHEETS.CUSTOMERS + '" is empty: run Refresh Striven Data.');
+  customers.forEach(function (r) {
+    const id = Number(pick_(r, ['Customer ID', 'CustomerID', 'CustomerId', 'Id']));
+    String(pick_(r, ['Email', 'Customer Email', 'Primary Email'])).split(/[;,\s]+/).forEach(function (e) { add(data.byEmail, email_(e), id); });
+    add(data.byPhone, phone_(pick_(r, ['Phone', 'Primary Phone', 'Phone Number'])), id);
+  });
+  readSheet_(SHEETS.LOCATIONS).rows.forEach(function (r) {
+    add(data.byAddress, address_(pick_(r, ['Address 1', 'Address1', 'Address Line 1', 'Street']), pick_(r, ['Postal Code', 'PostalCode', 'Zip', 'ZipCode'])),
+      Number(pick_(r, ['Customer ID', 'CustomerID', 'CustomerId'])));
+  });
+  return data;
+}
+
+/** Email, then phone, then address. Returns {id, how} | {ambiguous} | {} (no match → new customer). */
+function matchCustomer_(o, data) {
+  const a = o.shippingAddress || o.billingAddress || {};
+  const steps = [
+    ['email', email_(o.email), data.byEmail],
+    ['phone', phone_(o.phone || (o.customer && o.customer.phone) || a.phone), data.byPhone],
+    ['address', address_(a.address1, a.zip), data.byAddress]
+  ];
+  for (let i = 0; i < steps.length; i++) {
+    const ids = steps[i][1] ? (steps[i][2][steps[i][1]] || []) : [];
+    if (ids.length === 1) return { id: ids[0], how: 'matched by ' + steps[i][0] };
+    if (ids.length > 1) return { ambiguous: steps[i][0] + ' matches ' + ids.length + ' Striven customers: ' + ids.join(', ') };
+  }
+  return {};
+}
+
+function createCustomer_(o, data) {
+  const c = striven_('post', '/v1/customers', customerPayload_(o));
+  const id = Number(c && (c.Id || c.id));
+  if (!id) throw new Error('Striven did not return a new customer ID.');
+  // Remember the new customer at once so this customer's next order matches it.
+  const a = o.shippingAddress || o.billingAddress || {};
+  const remember = function (map, key) { if (key) map[key] = [id]; };
+  remember(data.byEmail, email_(o.email));
+  remember(data.byPhone, phone_(o.phone || a.phone));
+  remember(data.byAddress, address_(a.address1, a.zip));
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEETS.CUSTOMERS);
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+  const values = { 'Customer ID': id, 'CustomerID': id, 'CustomerId': id, 'Id': id, 'Name': customerName_(o), 'Customer Name': customerName_(o), 'Email': o.email || '', 'Phone': o.phone || a.phone || '' };
+  sh.appendRow(headers.map(function (h) { return values[h] === undefined ? '' : values[h]; }));
+  log_('Created Striven customer ' + id + ' for ' + o.name);
+  return id;
+}
+
+
+/* ---------------- Striven payloads ----------------
+ * The field names below must be checked against your Striven account before going LIVE:
+ * run "Check Striven Field Names" from the menu, compare, and adjust here if needed.
+ */
+
+function customerPayload_(o) {
+  const a = o.billingAddress || o.shippingAddress || {};
+  return {
+    Name: customerName_(o),
+    Email: o.email || '',
+    Phone: o.phone || a.phone || '',
+    BillingAddress: { Address1: a.address1 || '', Address2: a.address2 || '', City: a.city || '', State: a.provinceCode || '', PostalCode: a.zip || '', Country: a.countryCodeV2 || '' }
+  };
+}
+
+function salesOrderPayload_(o, customerId, lines) {
+  const a = o.shippingAddress || {};
+  return {
+    OrderName: 'Shopify ' + o.name,
+    Customer: { Id: customerId },
+    Status: { Id: CONFIG.SALES_ORDER_STATUS_ID },
+    OrderDate: o.createdAt,
+    CustomerPONumber: o.name,
+    Notes: ['From Shopify ' + o.name + '. Shopify tax: ' + money_(o.currentTotalTaxSet.shopMoney.amount).toFixed(2) + '.',
+      a.address1 ? 'Ship to: ' + [a.name, a.address1, a.address2, a.city, a.provinceCode, a.zip].filter(Boolean).join(', ') : '',
+      o.note ? 'Customer note: ' + o.note : ''].filter(Boolean).join('\n'),
+    LineItems: lines.map(function (l) { return { Item: { Id: l.itemId }, Description: l.description, Qty: l.qty, Price: l.price }; })
+  };
+}
+
+/** Read-only: shows the field names Striven uses on an existing customer and sales order. */
+function checkStrivenFieldNames() {
+  const ui = SpreadsheetApp.getUi();
+  const c = ui.prompt('Existing Striven customer ID:').getResponseText();
+  const s = ui.prompt('Existing Striven sales order ID (ideally one from Shopify):').getResponseText();
+  const shape = function (v) { return v && typeof v === 'object' ? Object.keys(v).map(function (k) { return k + (v[k] && typeof v[k] === 'object' ? '{' + Object.keys(Array.isArray(v[k]) ? v[k][0] || {} : v[k]).join(',') + '}' : ''); }).join(', ') : String(v); };
+  ui.alert('Customer fields:\n' + shape(striven_('get', '/v1/customers/' + Number(c))) +
+    '\n\nSales order fields:\n' + shape(striven_('get', '/v1/sales-orders/' + Number(s))) +
+    '\n\nCompare with customerPayload_ and salesOrderPayload_ in OrderSync.gs.');
+}
+
+
+/* ---------------- Normalising ---------------- */
+
+function customerName_(o) {
+  const a = o.billingAddress || o.shippingAddress || {};
+  return a.company || [o.customer && o.customer.firstName, o.customer && o.customer.lastName].filter(Boolean).join(' ') || a.name || o.email || o.name;
+}
+function email_(v) { const s = String(v || '').trim().toLowerCase(); return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s) ? s : ''; }
+function phone_(v) { const d = String(v || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; }
+function address_(street, postal) {
+  const zip = String(postal || '').replace(/\s/g, '').toUpperCase();
+  const abbr = { street: 'st', avenue: 'ave', road: 'rd', drive: 'dr', crescent: 'cres', boulevard: 'blvd', court: 'crt', place: 'pl', lane: 'ln', circle: 'cir', north: 'n', south: 's', east: 'e', west: 'w' };
+  const s = String(street || '').toLowerCase().replace(/[.,#]/g, ' ').split(/\s+/).filter(Boolean).map(function (w) { return abbr[w] || w; }).join(' ');
+  return s && zip ? s + '|' + zip : '';
+}

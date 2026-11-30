@@ -1,0 +1,280 @@
+// Tests for apps-script/*.gs with simulated Sheets, Shopify, Striven and manufacturer pages.
+// Run: node tests/bridge.test.cjs   (no network, no live writes)
+const fs = require('fs'), vm = require('vm'), path = require('path'), assert = require('assert');
+let passed = 0;
+function test(name, fn) { reset(); fn(); passed++; console.log('PASS ' + name); }
+
+/* ---------- Sheets ---------- */
+class Sheet {
+  constructor(name, data = []) { this.name = name; this.data = data; this.hidden = false; }
+  getName() { return this.name; } setName(n) { delete book[this.name]; this.name = n; book[n] = this; return this; }
+  hideSheet() { this.hidden = true; } showSheet() { this.hidden = false; return this; }
+  getLastRow() { return this.data.length; } getLastColumn() { return Math.max(0, ...this.data.map(r => r.length)); }
+  getDataRange() { return this.getRange(1, 1, this.getLastRow(), this.getLastColumn()); }
+  getRange(r, c, n = 1, m = 1) { const sh = this; return {
+    getValues: () => Array.from({ length: n }, (_, i) => Array.from({ length: m }, (_, j) => sh.data[r - 1 + i]?.[c - 1 + j] ?? '')),
+    setValues: v => { v.forEach((row, i) => { sh.data[r - 1 + i] ??= []; row.forEach((x, j) => sh.data[r - 1 + i][c - 1 + j] = x); }); },
+    setValue: x => { sh.data[r - 1] ??= []; sh.data[r - 1][c - 1] = x; },
+    insertCheckboxes: () => {} }; }
+  clearContents() { this.data = []; } setFrozenRows() {} appendRow(v) { this.data.push(v.slice()); } deleteRows(s, n) { this.data.splice(s - 1, n); }
+}
+let book = {};
+const ss = { getSheetByName: n => book[n] || null, insertSheet: n => (book[n] = new Sheet(n)), deleteSheet: s => { delete book[s.name]; }, getUrl: () => 'https://sheet' };
+const rows = n => { const d = book[n].data; return d.slice(1).map(r => Object.fromEntries(d[0].map((h, i) => [h, r[i]]))); };
+const setCell = (n, rowIdx, h, v) => { const d = book[n].data; d[rowIdx + 1][d[0].indexOf(h)] = v; };
+
+/* ---------- External services ---------- */
+let props, shop, striven, pages, calls, mails, triggers;
+function reset() {
+  book = {
+    'Striven Items': new Sheet('Striven Items', [['ItemID', 'ItemNumber', 'Price'], [501, 'FP-100', 2000], [502, 'LOG-1', 50], [601, 'DUP', 1], [602, 'DUP', 1], [900, 'SHIP', 0]]),
+    'Striven Customers': new Sheet('Striven Customers', [['Customer ID', 'Name', 'Email', 'Phone'], [7001, 'Ann Smith', 'ann@example.com', '416-555-0100'], [7002, 'Twin A', 'twin@example.com', ''], [7003, 'Twin B', 'twin@example.com', '']]),
+    'Striven Locations': new Sheet('Striven Locations', [['Customer ID', 'Address 1', 'Postal Code'], [7004, '12 Maple Street', 'L4C 1A1']])
+  };
+  props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_x', STRIVEN_CLIENT_ID: 'id', STRIVEN_CLIENT_SECRET: 'sec' };
+  shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
+  striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null };
+  pages = {}; calls = []; mails = []; triggers = [];
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+}
+const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
+
+function fetch(url, opt = {}) {
+  calls.push(url);
+  if (url.endsWith('/graphql.json')) return res(200, shopifyApi(JSON.parse(opt.payload)));
+  if (url === 'https://api.striven.com/accesstoken') return res(200, { access_token: 'tok', expires_in: 3600 });
+  if (url.startsWith('https://api.striven.com') || url.startsWith('https://report.')) return strivenApi(opt.method, url, opt.payload && JSON.parse(opt.payload));
+  if (pages[url]) return res(200, pages[url]);
+  return res(404, 'not found');
+}
+function shopifyApi({ query, variables: v }) {
+  if (query.includes('productVariants(')) return { data: { productVariants: { nodes: shop.variants, pageInfo: { hasNextPage: false } } } };
+  if (query.includes('productVariant(')) { const x = shop.variants.find(s => s.id === v.id); return { data: { productVariant: x && { id: x.id, price: x.price, compareAtPrice: x.compareAtPrice, product: { id: 'P' } } } }; }
+  if (query.includes('productVariantsBulkUpdate')) { v.v.forEach(u => { shop.variants.find(s => s.id === u.id).price = u.price; shop.priceUpdates.push(u); }); return { data: { productVariantsBulkUpdate: { userErrors: [] } } }; }
+  if (query.includes('orders(')) return { data: { orders: { nodes: Object.values(shop.orders).filter(o => o.updatedAt >= v.q.match(/'(.+)'/)[1]), pageInfo: { hasNextPage: false } } } };
+  if (query.includes('order(')) return { data: { order: shop.orders[v.id] || null } };
+  if (query.includes('tagsAdd')) { shop.tags.push(v.t[0]); return { data: { tagsAdd: { userErrors: [] } } }; }
+  throw Error('unmocked Shopify query');
+}
+function strivenApi(method, url, body) {
+  if (url.startsWith('https://report.')) { const i = Number(url.match(/pageindex=(\d+)/)[1]); return res(200, striven.reportPages[i]); }
+  if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { Id: 8001 }); }
+  if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { Id: 1, OrderNumber: String(striven.next++) }); }
+  throw Error('unmocked Striven ' + method + ' ' + url);
+}
+
+/* ---------- Apps Script runtime ---------- */
+const ctx = {
+  console, Logger: { log() {} }, Date, Math, JSON, Number, String, Object, Array, RegExp, Error,
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
+  SpreadsheetApp: { getActiveSpreadsheet: () => ss },
+  LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+  Utilities: { sleep() {}, base64Encode: s => Buffer.from(s).toString('base64') },
+  UrlFetchApp: { fetch, fetchAll: reqs => reqs.map(r => fetch(r.url, r)) },
+  MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }) },
+  ScriptApp: { getProjectTriggers: () => triggers.map(h => ({ getHandlerFunction: () => h })), deleteTrigger: t => { triggers = triggers.filter(h => h !== t.getHandlerFunction()); },
+    newTrigger: h => { const b = { timeBased: () => b, after: () => b, everyDays: () => b, atHour: () => b, everyMinutes: () => b, create: () => triggers.push(h) }; return b; } }
+};
+vm.createContext(ctx);
+for (const f of ['Config.gs', 'PriceSync.gs', 'OrderSync.gs', 'Menu.gs']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script', f), 'utf8').replace(/^const (CONFIG|SHEETS)\b/m, 'var $1'), ctx, { filename: f });
+
+/* ================= Feature 1: price sync ================= */
+const variant = (id, sku, price, compareAtPrice = null) => ({ id: 'gid://shopify/ProductVariant/' + id, sku, price: String(price), compareAtPrice, product: { title: 'Product ' + sku, status: 'ACTIVE' } });
+
+test('Reads price from JSON-LD, meta tags, and a custom pattern', () => {
+  assert.equal(ctx.extractPrice_('<script type="application/ld+json">{"@type":"Product","offers":{"price":"1,299.00"}}</script>'), 1299);
+  assert.equal(ctx.extractPrice_('<script type="application/ld+json">{"@graph":[{"@type":"WebPage"},{"offers":[{"lowPrice":45.5}]}]}</script>'), 45.5);
+  assert.equal(ctx.extractPrice_('<meta property="product:price:amount" content="899.99">'), 899.99);
+  assert.equal(ctx.extractPrice_('<span class="msrp">MSRP: $2,149</span>', 'MSRP:\\s*\\$([\\d,.]+)'), 2149);
+  assert.equal(ctx.extractPrice_('<p>Call for price</p>'), null);
+});
+
+test('Manufacturer pages are read and recorded; failures are visible', () => {
+  book['Manufacturer Links'] = new Sheet('Manufacturer Links', [['SKU', 'URL', 'Price Pattern'], ['FP-100', 'https://mfr/fp100', ''], ['LOG-1', 'https://mfr/gone', ''], ['X', 'https://mfr/noprice', '']]);
+  pages['https://mfr/fp100'] = '<meta itemprop="price" content="2199">';
+  pages['https://mfr/noprice'] = '<p>Find a dealer</p>';
+  const r = ctx.refreshManufacturerPrices();
+  assert.deepEqual({ ...r }, { checked: 3, found: 1 });
+  const out = rows('Manufacturer Links');
+  assert.deepEqual(out.map(x => [x['Manufacturer Price'], x.Status]), [[2199, 'OK'], ['', 'Page error 404'], ['', 'No price found on page']]);
+  calls = []; ctx.refreshManufacturerPrices();
+  assert.equal(calls.length, 0, 'recently checked pages are not re-read');
+});
+
+test('Price check lists only mismatches and suggests the manufacturer price', () => {
+  shop.variants = [variant(1, 'FP-100', 1999), variant(2, 'LOG-1', 50), variant(3, 'NEW-9', 10), variant(4, 'DUP', 3)];
+  book['Manufacturer Links'] = new Sheet('Manufacturer Links', [['SKU', 'URL', 'Manufacturer Price'], ['FP-100', 'https://mfr/fp100', 2199]]);
+  assert.equal(ctx.runPriceCheck(), 2);
+  const [a, b] = rows('Price Check');
+  assert.equal(a.SKU, 'FP-100'); assert.equal(a['Suggested Price'], 2199);
+  assert.equal(a.Issue, 'Shopify ≠ manufacturer; Striven ≠ manufacturer; Shopify ≠ Striven');
+  assert.equal(b.SKU, 'DUP'); assert.equal(b['Suggested Price'], 1);
+  assert.match(mails[0].subject, /2 SKU/);
+});
+
+test('Sale items are flagged and never pre-approved', () => {
+  shop.variants = [variant(1, 'LOG-1', 40, '60')];
+  ctx.runPriceCheck();
+  assert.match(rows('Price Check')[0].Issue, /On sale/);
+});
+
+test('Approvals survive a re-run when the suggestion is unchanged', () => {
+  shop.variants = [variant(1, 'LOG-1', 45)];
+  ctx.runPriceCheck(); setCell('Price Check', 0, 'Approve', true);
+  ctx.runPriceCheck();
+  assert.equal(rows('Price Check')[0].Approve, true);
+});
+
+test('Push updates approved rows only, with read-back', () => {
+  shop.variants = [variant(1, 'LOG-1', 45), variant(2, 'FP-100', 1999)];
+  ctx.runPriceCheck(); setCell('Price Check', 0, 'Approve', true);
+  assert.equal(ctx.pushApprovedPrices(), 1);
+  assert.deepEqual(shop.priceUpdates, [{ id: 'gid://shopify/ProductVariant/1', price: '50.00' }]);
+  assert.equal(rows('Price Check')[0].Result, 'Updated 45.00 → 50.00');
+  assert.equal(ctx.pushApprovedPrices(), 0, 'already-updated rows are not pushed twice');
+});
+
+test('Push refuses when Shopify price changed since the check', () => {
+  shop.variants = [variant(1, 'LOG-1', 45)];
+  ctx.runPriceCheck(); setCell('Price Check', 0, 'Approve', true);
+  shop.variants[0].price = '47';
+  ctx.pushApprovedPrices();
+  assert.match(rows('Price Check')[0].Result, /changed to 47.00/);
+  assert.equal(shop.priceUpdates.length, 0);
+});
+
+/* ================= Striven report refresh ================= */
+test('Striven report loads page by page and replaces the sheet only when complete', () => {
+  props.STRIVEN_ITEMS_REPORT_URL = 'https://report.striven/items?x=1&pageindex=5';
+  striven.reportPages = [{ data: [{ ItemID: 1, ItemNumber: 'A' }], nextPage: 1 }, { data: [{ ItemID: 2, ItemNumber: 'B' }], nextPage: null }];
+  assert.equal(ctx.refreshStrivenReport_('STRIVEN_ITEMS_REPORT_URL', 'Striven Items'), true);
+  assert.deepEqual(book['Striven Items'].data, [['ItemID', 'ItemNumber'], [1, 'A'], [2, 'B']]);
+  assert.ok(!book['Striven Items (loading)']);
+});
+
+/* ================= Feature 2: order sync ================= */
+let seq = 0;
+function order(o = {}) {
+  const id = 'gid://shopify/Order/' + (++seq);
+  shop.orders[id] = Object.assign({
+    id, name: '#' + (1000 + seq), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), test: false, cancelledAt: null,
+    displayFinancialStatus: 'PAID', email: 'ann@example.com', phone: '', note: '', customer: { firstName: 'Ann', lastName: 'Smith', phone: '' },
+    billingAddress: null, shippingAddress: { name: 'Ann Smith', address1: '1 King St', city: 'Toronto', provinceCode: 'ON', zip: 'M5H 1A1', countryCodeV2: 'CA', phone: '' },
+    totalPriceSet: { shopMoney: { amount: '2316.50' } }, totalShippingPriceSet: { shopMoney: { amount: '0' } }, currentTotalTaxSet: { shopMoney: { amount: '266.50' } },
+    lineItems: { nodes: [{ sku: 'FP-100', name: 'Fireplace', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '2000' } } },
+      { sku: 'LOG-1', name: 'Logs', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '50' } } }] }
+  }, o);
+  return shop.orders[id];
+}
+const live = () => { ctx.CONFIG.ORDER_MODE = 'LIVE'; };
+
+test('TEST mode shows the plan and writes nothing', () => {
+  order();
+  ctx.syncOrders();
+  const r = rows('Orders')[0];
+  assert.equal(r.Status, 'TESTED');
+  assert.equal(r['Customer Match'], 'Existing customer 7001 (matched by email)');
+  assert.equal(r.Message, 'Would create SO with 2 line(s), pre-tax 2050.00');
+  assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0);
+});
+
+test('Unpaid, test and cancelled orders are not imported', () => {
+  order({ displayFinancialStatus: 'PENDING' }); order({ test: true }); order({ cancelledAt: new Date().toISOString() });
+  ctx.syncOrders();
+  assert.equal(rows('Orders').length, 0);
+});
+
+test('LIVE: existing customer → sales order, Shopify tagged', () => {
+  live(); order();
+  ctx.syncOrders();
+  const r = rows('Orders')[0];
+  assert.equal(r.Status, 'DONE'); assert.equal(r['Striven SO'], '30001'); assert.equal(r['Striven Customer'], 7001);
+  const so = striven.salesOrders[0];
+  assert.deepEqual(so.Customer, { Id: 7001 }); assert.equal(so.CustomerPONumber, '#1' + so.CustomerPONumber.slice(2));
+  assert.deepEqual(so.LineItems.map(l => [l.Item.Id, l.Qty, l.Price]), [[501, 1, 2000], [502, 1, 50]]);
+  assert.deepEqual(shop.tags, ['striven-so-30001']);
+  ctx.syncOrders();
+  assert.equal(striven.salesOrders.length, 1, 'a DONE order is never pushed again');
+});
+
+test('Match falls back to phone, then address', () => {
+  live();
+  order({ email: 'other@example.com', phone: '+1 (416) 555-0100' });
+  order({ email: 'x@example.com', shippingAddress: { address1: '12 Maple St.', zip: 'l4c1a1' } });
+  ctx.syncOrders();
+  assert.deepEqual(rows('Orders').map(r => [r['Striven Customer'], r['Customer Match']]), [[7001, 'matched by phone'], [7004, 'matched by address']]);
+});
+
+test('No match → new customer created once, and remembered for the next order', () => {
+  live();
+  order({ email: 'new@example.com', customer: { firstName: 'Neil', lastName: 'New' }, shippingAddress: { address1: '9 Oak Ave', zip: 'K1A 0B1', city: 'Ottawa' } });
+  order({ email: 'NEW@example.com' });
+  ctx.syncOrders();
+  assert.equal(striven.customersCreated.length, 1);
+  assert.equal(striven.customersCreated[0].Name, 'Neil New');
+  assert.deepEqual(rows('Orders').map(r => r['Striven Customer']), [8001, 8001]);
+  assert.equal(rows('Orders')[1]['Customer Match'], 'matched by email');
+});
+
+test('Several matching customers → needs attention; typed ID resolves it', () => {
+  live(); order({ email: 'twin@example.com' });
+  ctx.syncOrders();
+  let r = rows('Orders')[0];
+  assert.equal(r.Status, 'NEEDS ATTENTION'); assert.match(r['Customer Match'], /email matches 2 Striven customers: 7002, 7003/);
+  assert.match(mails[0].body, /twin|7002/);
+  setCell('Orders', 0, 'Striven Customer', 7003); setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  r = rows('Orders')[0];
+  assert.equal(r.Status, 'DONE'); assert.deepEqual(striven.salesOrders[0].Customer, { Id: 7003 });
+});
+
+test('Unknown or ambiguous SKUs stop the order before anything is created', () => {
+  live(); order({ email: 'brand-new@example.com', lineItems: { nodes: [{ sku: 'NOPE', name: 'X', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '1' } } }, { sku: 'DUP', name: 'D', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '1' } } }] } });
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /NOPE \(not in Striven\), DUP \(matches 2 Striven items\)/);
+  assert.equal(striven.customersCreated.length + striven.salesOrders.length, 0);
+});
+
+test('Shipping needs a configured item, then becomes a line', () => {
+  live(); order({ totalShippingPriceSet: { shopMoney: { amount: '75' } } });
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /shipping 75.00/);
+  ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  assert.deepEqual(striven.salesOrders[0].LineItems[2], { Item: { Id: 900 }, Description: 'Shipping', Qty: 1, Price: 75 });
+});
+
+test('Striven rejection → needs attention; new customer is not created twice on retry', () => {
+  live(); order({ email: 'fresh@example.com', shippingAddress: { address1: '5 Elm Rd', zip: 'M4M 4M4' } });
+  striven.failSO = true;
+  ctx.syncOrders();
+  let r = rows('Orders')[0];
+  assert.equal(r.Status, 'NEEDS ATTENTION'); assert.match(r.Message, /sales-orders failed \(400\)/); assert.equal(r['Striven Customer'], 8001);
+  striven.failSO = false; setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[0].Status, 'DONE'); assert.equal(striven.customersCreated.length, 1);
+});
+
+test('An interrupted order is never retried automatically', () => {
+  live(); order();
+  ctx.syncOrders();
+  setCell('Orders', 0, 'Status', 'IN PROGRESS');
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[0].Status, 'NEEDS ATTENTION');
+  assert.equal(striven.salesOrders.length, 1);
+});
+
+test('Address matching ignores case, punctuation and street abbreviations', () => {
+  assert.equal(ctx.address_('12 Maple Street', 'L4C 1A1'), ctx.address_('12 maple st.', 'l4c1a1'));
+  assert.notEqual(ctx.address_('12 Maple St', 'L4C 1A1'), ctx.address_('14 Maple St', 'L4C 1A1'));
+  assert.equal(ctx.address_('12 Maple St', ''), '');
+});
+
+/* ================= Setup ================= */
+test('Setup creates the sheets and one set of schedules', () => {
+  ctx.setup(); ctx.setup();
+  assert.ok(book['Manufacturer Links'] && book['Orders']);
+  assert.deepEqual(triggers.sort(), ['refreshManufacturerPrices', 'refreshStrivenData', 'runPriceCheck', 'syncOrders']);
+});
+
+console.log('TOTAL ' + passed + ' passed');
