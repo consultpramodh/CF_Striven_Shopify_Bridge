@@ -94,6 +94,10 @@ function strivenApi(method, url, body) {
     return res(200, { id: loc.id });
   }
   if ((m2 = url.match(/\/v1\/contacts\/(\d+)$/)) && method === 'get') return res(200, (striven.contactRecords || {})[m2[1]] || { id: Number(m2[1]) });
+  if ((m2 = url.match(/\/v1\/contacts\/(\d+)$/)) && method === 'put') { striven.contactUpdates = (striven.contactUpdates || []).concat([body]); return res(200, body); }
+  if (url.endsWith('/v1/contacts') && method === 'post' && striven.duplicateContact) {
+    return res(400, { message: '[{"ErrorMessage":"Duplicate contact has been found in the system based on EmailAddress submitted for Primary Contact.","ErrorDetails":["Email Address: dup@example.com, EmailID:10500, ContactID: 57398, First Name:Freddy"]}]' });
+  }
   if (url.endsWith('/v1/contacts') && method === 'post') {
     const id = 5000 + striven.contactsCreated.length; striven.contactsCreated.push(body);
     const cid = body.customerAssociations[0].customer.id; (striven.contacts[cid] = striven.contacts[cid] || []).push({ id, firstName: body.firstName, emails: body.emails });
@@ -479,6 +483,29 @@ test('Configured phone type id (1 = Mobile) is used without any lookup', () => {
   ctx.syncOrders();
   assert.deepEqual(striven.customersCreated[0].phones[0], { phoneType: { id: 1 }, number: '(416) 555-1111', isPreferred: true, active: true });
   assert.deepEqual(striven.contactsCreated[0].phones[0].phoneType, { id: 1 });
+});
+
+test('Duplicate email: an unlinked existing contact is linked as primary and the order completes', () => {
+  live(); striven.duplicateContact = true;
+  striven.contactRecords = { 57398: { id: 57398, firstName: 'Freddy', customerAssociations: [] } };
+  order({ email: 'dup@example.com', shippingAddress: { address1: '691 Maclean Drive', zip: 'P4N 7W6' } });
+  ctx.syncOrders();
+  const r = rows('Orders')[0];
+  assert.equal(r.Status, 'DONE', r.Message);
+  assert.match(r['Customer Match'], /contact 57398/);
+  assert.deepEqual(striven.contactUpdates[0].customerAssociations, [{ customer: { id: 8001 }, isPrimary: true, active: true }]);
+  assert.equal(striven.contactsCreated.length, 0);
+});
+
+test('Duplicate email belonging to another customer stops for review; nothing is merged', () => {
+  live(); striven.duplicateContact = true;
+  striven.contactRecords = { 57398: { id: 57398, customerAssociations: [{ customer: { id: 4444, name: 'Freddy Existing' }, isPrimary: true, active: true }] } };
+  order({ email: 'dup@example.com', shippingAddress: { address1: '691 Maclean Drive', zip: 'P4N 7W6' } });
+  ctx.syncOrders();
+  const r = rows('Orders')[0];
+  assert.equal(r.Status, 'NEEDS ATTENTION');
+  assert.match(r.Message, /belongs to contact 57398 of Striven customer 4444 \(Freddy Existing\)/);
+  assert.equal((striven.contactUpdates || []).length + striven.salesOrders.length, 0);
 });
 
 console.log('TOTAL ' + passed + ' passed');

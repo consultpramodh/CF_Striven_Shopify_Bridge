@@ -318,7 +318,14 @@ function completeCustomer_(customerId, o) {
     const contact = { firstName: first, lastName: last, customerAssociations: [{ customer: { id: customerId }, isPrimary: true, active: true }] };
     if (email) contact.emails = [{ email: email, isPrimary: true, active: true }];
     if (phone) contact.phones = [phone];
-    const c = striven_('post', '/v1/contacts', contact);
+    let c;
+    try { c = striven_('post', '/v1/contacts', contact); }
+    catch (e) {
+      // Striven rejects a second contact with the same email and names the existing one.
+      const dup = /Duplicate contact[\s\S]*?ContactID:\s*(\d+)/i.exec(e.message);
+      if (!dup) throw e;
+      c = { id: linkExistingContact_(Number(dup[1]), customerId) };
+    }
     out.contactId = Number(c && (c.id || c.Id));
     if (!out.contactId) throw new Error('Striven did not return the new contact ID.');
   }
@@ -372,6 +379,28 @@ function profilePlan_(o) {
   if (bill.address1) parts.push('bill-to "' + bill.address1 + ', ' + (bill.zip || '') + '"');
   if (ship.address1 && address_(ship.address1, ship.zip) !== address_(bill.address1, bill.zip)) parts.push('ship-to "' + ship.address1 + ', ' + (ship.zip || '') + '"');
   return parts.join(', ');
+}
+
+/**
+ * Links an existing Striven contact (same email) to this customer as its primary contact.
+ * Refuses when the contact belongs to another customer: that customer may be the right one.
+ */
+function linkExistingContact_(contactId, customerId) {
+  const contact = striven_('get', '/v1/contacts/' + contactId) || {};
+  const assoc = contact.customerAssociations || [];
+  const others = assoc.filter(function (a) { const id = Number(a && a.customer && a.customer.id); return id && id !== customerId && a.active !== false; });
+  if (others.length) {
+    throw new Error('Email already belongs to contact ' + contactId + ' of Striven customer ' + others.map(function (a) { return a.customer.id + (a.customer.name ? ' (' + a.customer.name + ')' : ''); }).join(', ') +
+      '. This may be an existing customer: type that ID in "Striven Customer" and set Status to NEW (customer ' + customerId + ' can then be removed in Striven).');
+  }
+  const mine = assoc.filter(function (a) { return Number(a && a.customer && a.customer.id) === customerId; })[0];
+  if (mine && mine.isPrimary && mine.active !== false) return contactId;
+  if (mine) { mine.isPrimary = true; mine.active = true; }
+  else assoc.push({ customer: { id: customerId }, isPrimary: true, active: true });
+  contact.customerAssociations = assoc;
+  striven_('put', '/v1/contacts/' + contactId, contact);
+  log_('Linked existing Striven contact ' + contactId + ' to customer ' + customerId + ' as primary contact.');
+  return contactId;
 }
 
 /** Records the completed profile in "Created Customers". */
