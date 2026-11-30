@@ -172,7 +172,7 @@ function emailCreatedOrders_(created, problems, subjectPrefix) {
   if (!CONFIG.NOTIFY_EMAILS) { log_('Order summary not emailed (CONFIG.NOTIFY_EMAILS is blank).'); return; }
   const subject = '[Shopify-Striven] ' + (subjectPrefix || '') + created.length + ' Shopify order(s) created in Striven' + (problems.length ? ', ' + problems.length + ' need attention' : '');
   const text = created.map(orderText_).join('\n\n') + (problems.length ? '\n\nNeeds attention:\n' + problems.map(function (p) { return '  ' + p; }).join('\n') : '');
-  MailApp.sendEmail({ to: CONFIG.NOTIFY_EMAILS, subject: subject, body: text, htmlBody: ordersHtml_(created, problems) });
+  MailApp.sendEmail({ to: CONFIG.NOTIFY_EMAILS, subject: subject, body: text, htmlBody: ordersHtml_(created, problems), name: 'Classic Fireplace & BBQ Store' });
   log_(subject);
 }
 
@@ -195,54 +195,73 @@ function soLink_(c) {
 function esc_(v) { return String(v === null || v === undefined ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function cad_(n) { return '$' + Number(n || 0).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
-/** Email-safe HTML (inline styles, tables) for the run summary. */
+/**
+ * Email-safe HTML for the run summary, in the Classic Fireplace & BBQ Store style used by the task-mapping
+ * emails: charcoal header with red top border, warm grey panels, bordered tables, charcoal footer.
+ */
 function ordersHtml_(created, problems) {
-  const font = 'font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;';
-  const label = 'padding:6px 12px 6px 0;color:#6b7280;font-size:13px;vertical-align:top;white-space:nowrap;width:90px;';
-  const value = 'padding:6px 0;color:#111827;font-size:14px;vertical-align:top;';
-  const row = function (l, v) { return '<tr><td style="' + label + '">' + l + '</td><td style="' + value + '">' + v + '</td></tr>'; };
+  const C = { page: '#f4f3f1', card: '#ffffff', dark: '#202020', red: '#b42b2f', panel: '#f6f5f3', panelLine: '#e2e0dc', line: '#dddddd',
+    labelBg: '#f3f3f3', text: '#222222', muted: '#666666', alertBg: '#fff5f5', alertText: '#8f2024', okBg: '#f1f8f1', okText: '#28632f', warnBg: '#fff7ed', warnText: '#92400e' };
+  const cell = 'padding:9px 12px;border-bottom:1px solid ' + C.line + ';font-size:13px;line-height:19px;vertical-align:top;';
+  const row = function (l, v) {
+    return '<tr><td width="22%" style="' + cell + 'background:' + C.labelBg + ';border-right:1px solid ' + C.line + ';font-weight:700;color:' + C.text + ';">' + l + '</td>' +
+      '<td style="' + cell + 'color:' + C.text + ';">' + v + '</td></tr>';
+  };
   const card = function (c) {
     const link = soLink_(c);
-    const lines = c.lines.map(function (l, i) {
-      const bg = i % 2 ? '#ffffff' : '#f9fafb';
-      return '<tr style="background:' + bg + '"><td style="padding:8px;font-size:13px;color:#374151;text-align:center;">' + esc_(l.qty) + '</td>' +
-        '<td style="padding:8px;font-size:13px;color:#111827;">' + esc_(l.description) + '</td>' +
-        '<td style="padding:8px;font-size:13px;color:#374151;text-align:right;white-space:nowrap;">' + cad_(l.price) + '</td>' +
-        '<td style="padding:8px;font-size:13px;color:#111827;text-align:right;white-space:nowrap;">' + cad_(l.qty * l.price) + '</td></tr>';
+    const lines = c.lines.map(function (l) {
+      return '<tr><td style="' + cell + 'text-align:center;border-right:1px solid ' + C.line + ';">' + esc_(l.qty) + '</td>' +
+        '<td style="' + cell + 'border-right:1px solid ' + C.line + ';">' + esc_(l.description) + '</td>' +
+        '<td style="' + cell + 'text-align:right;white-space:nowrap;border-right:1px solid ' + C.line + ';">' + cad_(l.price) + '</td>' +
+        '<td style="' + cell + 'text-align:right;white-space:nowrap;">' + cad_(l.qty * l.price) + '</td></tr>';
     }).join('');
-    const warn = c.partiesMissing && c.partiesMissing.length
-      ? '<div style="margin-top:12px;padding:10px 12px;background:#fef3c7;border:1px solid #f59e0b;border-radius:6px;font-size:13px;color:#92400e;">Striven did not keep: ' + esc_(c.partiesMissing.join(', ')) + '</div>' : '';
-    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;margin:0 0 16px;">' +
-      '<tr><td style="padding:16px 20px;border-bottom:1px solid #e5e7eb;">' +
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>' +
-        '<td style="' + font + 'font-size:16px;font-weight:600;color:#111827;">Shopify ' + esc_(c.shopifyOrder) + ' &rarr; Striven SO ' + esc_(c.soNumber) + '</td>' +
-        (link ? '<td align="right"><a href="' + esc_(link) + '" style="' + font + 'display:inline-block;padding:8px 14px;background:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:6px;font-size:13px;font-weight:600;">Open in Striven</a></td>' : '') +
-        '</tr></table></td></tr>' +
-      '<tr><td style="padding:12px 20px;' + font + '"><table role="presentation" cellpadding="0" cellspacing="0">' +
-        row('Customer', '<strong>' + esc_(c.customerName) + '</strong> <span style="color:#6b7280;">· Striven ' + esc_(c.customerId) + ' · ' + esc_(c.customerHow) + '</span>') +
-        row('Contact', esc_([c.contactName, c.email, c.phone].filter(Boolean).join(' · ') || '-')) +
-        row('Bill to', esc_(c.billTo || '-')) +
-        row('Ship to', esc_(c.shipTo || '-')) +
-        row('Order', esc_([c.type, c.status, c.rep && 'Rep: ' + c.rep].filter(Boolean).join(' · '))) +
+    const status = c.partiesMissing && c.partiesMissing.length
+      ? '<div style="margin-top:12px;background:' + C.warnBg + ';border-left:4px solid #f59e0b;padding:10px 13px;font-size:13px;color:' + C.warnText + ';"><strong>Check in Striven:</strong> Striven did not keep ' + esc_(c.partiesMissing.join(', ')) + '. Use “Re-apply contact &amp; addresses”.</div>'
+      : '<div style="margin-top:12px;background:' + C.okBg + ';border-left:4px solid ' + C.okText + ';padding:10px 13px;font-size:13px;color:' + C.okText + ';font-weight:700;">✔ Customer, contact, bill-to and ship-to are on the sales order.</div>';
+    return '<tr><td style="padding:0 24px 18px;">' +
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:' + C.panel + ';border:1px solid ' + C.panelLine + ';"><tr><td style="padding:12px 14px;">' +
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>' +
+          '<td style="font-size:15px;font-weight:700;color:' + C.text + ';">Online Order ' + esc_(c.shopifyOrder) + ' &nbsp;→&nbsp; Striven SO ' + esc_(c.soNumber) + '</td>' +
+          (link ? '<td align="right" style="white-space:nowrap;"><a href="' + esc_(link) + '" style="display:inline-block;background:' + C.red + ';color:#ffffff;text-decoration:none;font-size:13px;font-weight:700;padding:8px 14px;">Open in Striven</a></td>' : '') +
+        '</tr></table>' +
+        '<div style="font-size:12px;color:' + C.muted + ';margin-top:4px;">' + esc_([c.type, c.status, c.rep && 'Rep: ' + c.rep].filter(Boolean).join(' · ')) + '</div>' +
+      '</td></tr></table>' +
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;border:1px solid ' + C.line + ';border-top:0;">' +
+        row('Customer', '<strong>' + esc_(c.customerName) + '</strong><br><span style="color:' + C.muted + ';font-size:12px;">Striven customer ' + esc_(c.customerId) + ' · ' + esc_(c.customerHow) + '</span>') +
+        row('Contact', esc_([c.contactName, c.email, c.phone].filter(Boolean).join(' · ') || '—')) +
+        row('Bill to', esc_(c.billTo || '—')) +
+        row('Ship to', esc_(c.shipTo || '—')) +
       '</table>' +
-      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;border-collapse:collapse;' + font + '">' +
-        '<tr style="background:#f3f4f6;"><th style="padding:8px;font-size:12px;color:#6b7280;text-align:center;width:48px;">Qty</th><th style="padding:8px;font-size:12px;color:#6b7280;text-align:left;">Item</th>' +
-        '<th style="padding:8px;font-size:12px;color:#6b7280;text-align:right;">Price</th><th style="padding:8px;font-size:12px;color:#6b7280;text-align:right;">Amount</th></tr>' + lines +
-        '<tr><td colspan="3" style="padding:10px 8px 2px;font-size:13px;color:#6b7280;text-align:right;">Pre-tax</td><td style="padding:10px 8px 2px;font-size:14px;font-weight:600;color:#111827;text-align:right;">' + cad_(c.pretax) + '</td></tr>' +
-        (c.total !== null && c.total !== undefined ? '<tr><td colspan="3" style="padding:2px 8px;font-size:13px;color:#6b7280;text-align:right;">Shopify total (incl. tax)</td><td style="padding:2px 8px;font-size:14px;color:#111827;text-align:right;">' + cad_(c.total) + '</td></tr>' : '') +
-      '</table>' + warn + '</td></tr></table>';
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;border:1px solid ' + C.line + ';margin-top:12px;">' +
+        '<tr><td width="10%" style="' + cell + 'background:' + C.labelBg + ';font-weight:700;text-align:center;border-right:1px solid ' + C.line + ';">Qty</td>' +
+        '<td style="' + cell + 'background:' + C.labelBg + ';font-weight:700;border-right:1px solid ' + C.line + ';">Item</td>' +
+        '<td width="16%" style="' + cell + 'background:' + C.labelBg + ';font-weight:700;text-align:right;border-right:1px solid ' + C.line + ';">Price</td>' +
+        '<td width="16%" style="' + cell + 'background:' + C.labelBg + ';font-weight:700;text-align:right;">Amount</td></tr>' + lines +
+        '<tr><td colspan="3" style="' + cell + 'text-align:right;color:' + C.muted + ';border-right:1px solid ' + C.line + ';">Pre-tax</td><td style="' + cell + 'text-align:right;font-weight:700;">' + cad_(c.pretax) + '</td></tr>' +
+        (c.total !== null && c.total !== undefined ? '<tr><td colspan="3" style="' + cell + 'text-align:right;color:' + C.muted + ';border-right:1px solid ' + C.line + ';">Shopify total (incl. tax)</td><td style="' + cell + 'text-align:right;">' + cad_(c.total) + '</td></tr>' : '') +
+      '</table>' + status +
+    '</td></tr>';
   };
   const attention = problems.length
-    ? '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;margin:0 0 16px;"><tr><td style="padding:14px 20px;' + font + '">' +
-      '<div style="font-size:15px;font-weight:600;color:#991b1b;margin-bottom:6px;">Needs attention (' + problems.length + ')</div>' +
-      problems.map(function (p) { return '<div style="font-size:13px;color:#7f1d1d;padding:4px 0;">' + esc_(p) + '</div>'; }).join('') + '</td></tr></table>' : '';
+    ? '<tr><td style="padding:0 24px 18px;"><div style="background:' + C.alertBg + ';border-left:4px solid ' + C.red + ';padding:11px 13px;font-size:13px;line-height:21px;color:' + C.alertText + ';">' +
+      '<div style="font-weight:700;margin-bottom:4px;">Needs attention (' + problems.length + ')</div>' +
+      problems.map(function (p) { return '<div style="color:#B42318;font-weight:700;">❌ ' + esc_(p) + '</div>'; }).join('') + '</div></td></tr>' : '';
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getUrl();
-  return '<div style="background:#f3f4f6;padding:24px 12px;' + font + '"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">' +
-    '<tr><td style="padding:0 0 16px;"><div style="font-size:20px;font-weight:700;color:#111827;">Shopify &rarr; Striven</div>' +
-    '<div style="font-size:14px;color:#4b5563;margin-top:4px;">' + created.length + ' sales order' + (created.length === 1 ? '' : 's') + ' created' + (problems.length ? ' · ' + problems.length + ' need attention' : '') + '</div></td></tr>' +
-    '<tr><td>' + attention + created.map(card).join('') + '</td></tr>' +
-    '<tr><td style="padding:8px 0;font-size:12px;color:#6b7280;">Sent by the Shopify ↔ Striven bridge · <a href="' + esc_(sheet) + '" style="color:#1d4ed8;">Open the Orders sheet</a></td></tr>' +
-    '</table></div>';
+  return '<!doctype html><html lang="en"><body style="margin:0;padding:0;background:' + C.page + ';font-family:Arial,Helvetica,sans-serif;color:' + C.text + ';">' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center" style="padding:20px 12px;">' +
+    '<table role="presentation" width="760" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:760px;background:' + C.card + ';">' +
+    '<tr><td style="background:' + C.dark + ';border-top:4px solid ' + C.red + ';padding:18px 24px;">' +
+      '<div style="font-size:18px;font-weight:700;color:#ffffff;">' + (created.length === 1 ? 'New Online Order in Striven' : created.length + ' New Online Orders in Striven') + '</div>' +
+      '<div style="font-size:12px;color:#aaaaaa;margin-top:3px;">Classic Fireplace &amp; BBQ Store · Shopify → Striven</div>' +
+    '</td></tr>' +
+    '<tr><td style="padding:20px 24px 12px;">' +
+      '<div style="font-size:12px;color:' + C.muted + ';font-style:italic;margin-bottom:10px;">This is an automated email notification from Classic Fireplace &amp; BBQ Store.</div>' +
+      '<div style="font-size:14px;line-height:21px;">' + created.length + ' Shopify order' + (created.length === 1 ? ' was' : 's were') + ' created in Striven' + (problems.length ? ', and ' + problems.length + ' need' + (problems.length === 1 ? 's' : '') + ' attention' : '') + '.</div>' +
+    '</td></tr>' +
+    attention + created.map(card).join('') +
+    '<tr><td style="padding:0 24px 22px;font-size:14px;"><a href="' + esc_(sheet) + '">Open the Orders sheet</a></td></tr>' +
+    '<tr><td style="background:' + C.dark + ';padding:12px 24px;text-align:center;"><div style="font-size:12px;font-weight:700;color:#ffffff;">Classic Fireplace &amp; BBQ Store</div></td></tr>' +
+    '</table></td></tr></table></body></html>';
 }
 
 /**

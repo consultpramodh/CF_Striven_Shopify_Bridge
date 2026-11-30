@@ -690,6 +690,8 @@ test('Each sync run emails one formatted summary (HTML + text) of the orders it 
   assert.match(mail.htmlBody, /1 King St, Toronto, ON, M5H 1A1/);
   assert.match(mail.htmlBody, /\$2,000\.00/);
   assert.match(mail.htmlBody, /Needs attention \(1\)/);
+  assert.match(mail.htmlBody, /border-top:4px solid #b42b2f/, 'Classic Fireplace header');
+  assert.equal(mail.name, 'Classic Fireplace & BBQ Store');
   assert.ok(mail.htmlBody.includes('NO&lt;PE&gt;') && !mail.htmlBody.includes('NO<PE>'), 'order data is HTML-escaped');
   ctx.CONFIG.STRIVEN_WEB_URL = '';
   fs.writeFileSync(path.join(require('os').tmpdir(), 'ssb-email-preview.html'), mail.htmlBody);
@@ -708,7 +710,7 @@ test('Test email for a DONE row is built from Striven\'s sales order and the Sho
   assert.equal(mails.length, 1);
   assert.match(mails[0].subject, /^\[Shopify-Striven\] TEST: 1 Shopify order/);
   assert.match(mails[0].htmlBody, /Owner Person/);
-  assert.match(mails[0].htmlBody, /Striven did not keep: shipToLocation/);
+  assert.match(mails[0].htmlBody, /Striven did not keep shipToLocation/);
   assert.match(mails[0].htmlBody, /\$2,050\.00/);
   assert.match(striven.alerted, /Test email sent/);
   assert.equal(striven.salesOrders.length, created, 'read-only: nothing created');
