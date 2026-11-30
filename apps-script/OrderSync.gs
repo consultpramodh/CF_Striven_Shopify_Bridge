@@ -318,15 +318,29 @@ function describeExample_(ex) {
   return Object.keys(label).filter(function (k) { return ex[k]; }).map(function (k) { return label[k] + ' "' + ex[k].name + '"'; }).join(', ');
 }
 
-/** Read-only: shows the field names Striven uses on an existing customer and sales order. */
+/**
+ * Read-only: shows the field names Striven uses on an existing customer, its primary contact and its
+ * locations, and on a sales order. Values are not shown, only names and the shape of nested fields.
+ */
 function checkStrivenFieldNames() {
   const ui = SpreadsheetApp.getUi();
-  const c = ui.prompt('Existing Striven customer ID:').getResponseText();
-  const s = ui.prompt('Existing Striven sales order ID (ideally one from Shopify):').getResponseText();
-  const shape = function (v) { return v && typeof v === 'object' ? Object.keys(v).map(function (k) { return k + (v[k] && typeof v[k] === 'object' ? '{' + Object.keys(Array.isArray(v[k]) ? v[k][0] || {} : v[k]).join(',') + '}' : ''); }).join(', ') : String(v); };
-  ui.alert('Customer fields:\n' + shape(striven_('get', '/v1/customers/' + Number(c))) +
-    '\n\nSales order fields:\n' + shape(striven_('get', '/v1/sales-orders/' + Number(s))) +
-    '\n\nCompare with customerPayload_ and salesOrderPayload_ in OrderSync.gs.');
+  const c = Number(ui.prompt('Existing Striven customer ID (ideally a web customer staff created, e.g. 61836):').getResponseText());
+  const s = Number(ui.prompt('Existing Striven sales order ID (or leave blank):').getResponseText());
+  const shape = function (v, depth) {
+    if (Array.isArray(v)) return '[' + (v.length ? shape(v[0], depth) : '') + ']';
+    if (v && typeof v === 'object') return depth > 1 ? '{…}' : '{' + Object.keys(v).map(function (k) { return k + (v[k] && typeof v[k] === 'object' ? shape(v[k], depth + 1) : ''); }).join(', ') + '}';
+    return '';
+  };
+  const out = [];
+  const customer = striven_('get', '/v1/customers/' + c);
+  out.push('Customer: ' + shape(customer, 0));
+  const contactId = customer && customer.primaryContact && customer.primaryContact.id;
+  if (contactId) out.push('Contact: ' + shape(striven_('get', '/v1/contacts/' + contactId), 0));
+  else out.push('Contact: (this customer has no primary contact)');
+  out.push('Locations: ' + shape(striven_('get', '/v1/customers/' + c + '/locations'), 0));
+  if (s) out.push('Sales order: ' + shape(striven_('get', '/v1/sales-orders/' + s), 0));
+  log_('Striven field names:\n' + out.join('\n\n'));
+  ui.alert('Striven field names (also saved in the Log sheet)', out.join('\n\n'), ui.ButtonSet.OK);
 }
 
 
