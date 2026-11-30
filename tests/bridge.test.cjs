@@ -42,7 +42,7 @@ function reset() {
   props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_x', STRIVEN_CLIENT_ID: 'id', STRIVEN_CLIENT_SECRET: 'sec' };
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null,
-    seedExisting: true,
+    seedExisting: true, soRecords: {}, soUpdates: [], soIgnoresPartiesOnCreate: false,
     contactRecords: {}, locations: {}, contactsCreated: [], locationsCreated: [], customerUpdates: [], contactUpdates: [], associations: [], customerRecords: {}, failLocation: false };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
   // Existing Striven customers have a default bill-to/ship-to location at their address.
@@ -166,13 +166,21 @@ function strivenApi(method, url, body) {
     st.listReads = (st.listReads || 0) + 1;
     return res(200, { totalCount: 3, data: m[1] === '41' ? [{ id: 410, name: 'Pickup', active: true }, { id: 411, name: 'Delivery', active: true }, { id: 412, name: 'Install', active: true }] : [{ id: 400, name: 'Yes', active: true }, { id: 401, name: 'No', active: true }] });
   }
+  if ((m = path.match(/^\/v1\/sales-orders\/(\d+)$/)) && method === 'get' && st.soRecords[m[1]]) return res(200, JSON.parse(JSON.stringify(st.soRecords[m[1]])));
+  if (method === 'post' && path === '/v1/sales-orders/search') { const hits = Object.values(st.soRecords).filter(r => r.orderNumber === String(body.Number)); return res(200, { totalCount: hits.length, data: hits.map(h => ({ id: h.id, number: h.orderNumber })) }); }
   if (method === 'post' && path === '/v1/sales-orders') {
     if (!body.type) return res(400, { message: 'Type is required' });
     const cf = body.customFields || [];
     if (!cf.some(f => f.id === 775 && f.value) || !cf.some(f => f.id === 831 && f.value)) return res(400, { message: 'Custom Field Id 775 (Is Pre-Inspection needed??) is required.' });
     if (typeof body.internalNotes === 'string' || typeof body.customerNotes === 'string') return res(400, { message: 'Please ensure the data type is valid for salesOrder.internalNotes' });
     if (st.failSO) return res(400, 'bad');
-    st.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(st.next++) });
+    if (body.id) { st.soUpdates.push(body); st.soRecords[body.id] = JSON.parse(JSON.stringify(body)); return res(200, { id: body.id, orderNumber: body.orderNumber }); }
+    st.salesOrders.push(body);
+    const id = 70000 + st.salesOrders.length, rec = JSON.parse(JSON.stringify(body));
+    rec.id = id; rec.orderNumber = String(st.next++);
+    if (st.soIgnoresPartiesOnCreate) { delete rec.contact; delete rec.billToLocation; delete rec.shipToLocation; }
+    st.soRecords[id] = rec;
+    return res(200, { id, orderNumber: rec.orderNumber });
   }
   throw Error('unmocked Striven ' + method + ' ' + url);
 }
@@ -301,7 +309,8 @@ test('LIVE: existing customer → sales order, Shopify tagged', () => {
   assert.deepEqual(so.status, { id: 22 }); assert.equal(so.invoiceStatus, undefined);
   assert.match(so.internalNotes.notesText, /Shopify tax: 266.50/); assert.match(so.internalNotes.notesText, /ann@example.com/);
   assert.deepEqual(so.type, { id: 8 }, 'fireplace (Hearth) is the highest-value line → Hearth example 28153');
-  assert.match(r.Message, /^Type "Fireplace", contact 300, bill-to 100, ship-to 100, 2 line/); assert.deepEqual(so.contact, { id: 300 });
+  assert.match(r.Message, /^SO id \d+, type "Fireplace", contact 300, bill-to 100, ship-to 100, 2 line.*Contact and addresses confirmed\.$/); assert.deepEqual(so.contact, { id: 300 });
+  assert.equal(striven.soUpdates.length, 0, 'no update needed when Striven keeps them on create');
   assert.deepEqual([so.paymentTerm, so.salesRep, so.lineItemsClass, so.invoiceFormat, so.arglAccount], [{ id: 4 }, { id: 12 }, { id: 3 }, { id: 1 }, { id: 1200 }]);
   assert.equal(so.format, undefined, 'empty example fields are not copied'); assert.deepEqual(so.customerNotes, { notesText: '' }, 'notes are never copied from the example');
   assert.match(so.orderDate, /^\d{4}-\d{2}-\d{2}T00:00:00$/);
@@ -622,6 +631,45 @@ test('Existing customer: the contact with the buyer\'s email is used over the pr
   ctx.syncOrders();
   assert.deepEqual(striven.salesOrders[0].contact, { id: 777 });
   assert.match(rows('Orders')[0].Message, /contact 777/);
+});
+
+test('When Striven drops contact/bill-to/ship-to on create, the order is updated with them and confirmed', () => {
+  live(); striven.soIgnoresPartiesOnCreate = true; order();
+  ctx.syncOrders();
+  const r = rows('Orders')[0];
+  assert.equal(striven.salesOrders.length, 1, 'only one order created');
+  assert.equal(striven.soUpdates.length, 1);
+  const upd = striven.soUpdates[0];
+  assert.deepEqual([upd.contact, upd.billToLocation, upd.shipToLocation], [{ id: 300 }, { id: 100 }, { id: 100 }]);
+  assert.ok(upd.id && upd.orderNumber, 'update carries id and order number');
+  assert.match(r.Message, /Contact and addresses confirmed\.$/);
+});
+
+test('Re-apply menu fixes an existing DONE order without creating anything', () => {
+  live(); striven.soIgnoresPartiesOnCreate = true; striven.blockSoUpdate = false; order();
+  // Simulate an order created before the read-back existed: drop the parties and the "SO id" from the row.
+  ctx.syncOrders();
+  const soId = Object.keys(striven.soRecords)[0];
+  delete striven.soRecords[soId].contact; delete striven.soRecords[soId].billToLocation; delete striven.soRecords[soId].shipToLocation;
+  setCell('Orders', 0, 'Message', 'Type "Fireplace", contact 300, bill-to 100, ship-to 100, 2 line(s), pre-tax 2050.00');
+  ss.getActiveRange = () => ({ getRow: () => 2 }); ctx.SpreadsheetApp.getUi = () => ({ alert: (m) => { striven.alerted = m; } });
+  striven.soUpdates = [];
+  ctx.reapplyContactAndAddresses();
+  assert.equal(striven.soUpdates.length, 1);
+  assert.deepEqual(striven.soRecords[soId].shipToLocation, { id: 100 });
+  assert.match(striven.alerted, /Contact and addresses are now on sales order/);
+  assert.equal(striven.salesOrders.length, 1);
+});
+
+test('A DONE row set back to NEW never creates a second sales order', () => {
+  live(); order();
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[0].Status, 'DONE');
+  setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  assert.equal(striven.salesOrders.length, 1);
+  assert.equal(rows('Orders')[0].Status, 'NEEDS ATTENTION');
+  assert.match(rows('Orders')[0].Message, /Already has Striven SO 30001; not creating another/);
 });
 
 console.log('TOTAL ' + passed + ' passed');

@@ -9,6 +9,7 @@ function onOpen() {
       .addItem('Check manufacturer websites (notify only)', 'checkManufacturerPrices'))
     .addSubMenu(SpreadsheetApp.getUi().createMenu('Order Sync')
       .addItem('Sync orders now', 'syncOrders')
+      .addItem('Re-apply contact & addresses (selected DONE row)', 'reapplyContactAndAddresses')
       .addItem('Check Striven field names (read-only)', 'checkStrivenFieldNames'))
     .addSeparator()
     .addItem('Self-test (read-only)', 'selfTest')

@@ -70,6 +70,10 @@ function importNewOrders_() {
 }
 
 function processOrder_(t, r, data) {
+  // Never create a second Striven order for the same Shopify order.
+  if (String(r['Striven SO'] || '').trim()) {
+    return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Already has Striven SO ' + r['Striven SO'] + '; not creating another. To fix its contact/addresses use "Re-apply contact & addresses". To really create a new order, clear "Striven SO" first.', 'Updated': new Date() });
+  }
   const o = shopify_('query($id: ID!) { order(id: $id) { id name createdAt email phone note cancelledAt ' +
     'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
@@ -143,14 +147,69 @@ function processOrder_(t, r, data) {
   if (locs.shipToId) soBody.shipToLocation = { id: locs.shipToId };
   const so = striven_('post', '/v1/sales-orders', soBody);
   const soNumber = so && (so.orderNumber || so.OrderNumber || so.id || so.Id);
+  const soId = Number(so && (so.id || so.Id));
   if (!soNumber) throw new Error('Striven did not return a sales order number. Check Striven before retrying.');
-  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'Type "' + ex.type.name + '", contact ' + (contact.id || '-') + ', bill-to ' + (locs.billToId || '-') + ', ship-to ' + (locs.shipToId || '-') + ', ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
+  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'SO id ' + soId + ' created; checking contact and addresses…', 'Updated': new Date() });
+  // Striven may ignore contact/bill-to/ship-to on create: read back, update if needed, and report what stuck.
+  const parties = applyOrderParties_(soId, { contact: contact.id, billToLocation: locs.billToId, shipToLocation: locs.shipToId });
+  updateRow_(t, r, { 'Message': 'SO id ' + soId + ', type "' + ex.type.name + '", contact ' + (contact.id || '-') + ', bill-to ' + (locs.billToId || '-') + ', ship-to ' + (locs.shipToId || '-') +
+    ', ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + (parties.missing.length ? '. NOT KEPT BY STRIVEN: ' + parties.missing.join(', ') : '. Contact and addresses confirmed.'), 'Updated': new Date() });
   if (CONFIG.TAG_SHOPIFY_ORDERS) {
     try { shopify_('mutation($id: ID!, $t: [String!]!) { tagsAdd(id: $id, tags: $t) { userErrors { message } } }', { id: o.id, t: ['striven-so-' + soNumber] }); }
     catch (e) { log_('Could not tag ' + o.name + ' (needs write_orders scope): ' + e.message); }
   }
 }
 
+
+/**
+ * Makes sure the sales order carries the wanted contact, bill-to and ship-to: reads it back and, when any differ,
+ * updates it (POST /v1/sales-orders with the full order, which Striven treats as an update when it has an id),
+ * then reads it again. Returns { updated, missing: [field names Striven still doesn't show] }.
+ */
+function applyOrderParties_(soId, want) {
+  const fields = Object.keys(want).filter(function (f) { return want[f]; });
+  const differs = function (so) { return fields.filter(function (f) { return Number(((so || {})[f] || {}).id) !== Number(want[f]); }); };
+  let so = striven_('get', '/v1/sales-orders/' + soId) || {};
+  let missing = differs(so), updated = false;
+  if (missing.length) {
+    fields.forEach(function (f) { so[f] = { id: want[f] }; });
+    so.id = Number(soId);
+    const saved = striven_('post', '/v1/sales-orders', so) || {};
+    const savedId = Number(saved.id || saved.Id);
+    if (savedId && savedId !== Number(soId)) {
+      throw new Error('Striven saved the update as a NEW sales order (' + (saved.orderNumber || savedId) + ') instead of updating ' + soId + '. Cancel that one in Striven; automatic updates are unsafe.');
+    }
+    updated = true;
+    so = striven_('get', '/v1/sales-orders/' + soId) || {};
+    missing = differs(so);
+  }
+  log_('Sales order ' + soId + ': contact/bill-to/ship-to ' + (missing.length ? 'still missing ' + missing.join(', ') : (updated ? 'set by update' : 'kept on create')) + '.');
+  return { updated: updated, missing: missing };
+}
+
+/**
+ * Menu: re-applies contact, bill-to and ship-to to the sales order on the selected DONE row of "Orders",
+ * using the ids recorded in its Message. Changes nothing else.
+ */
+function reapplyContactAndAddresses() {
+  const t = readSheet_(SHEETS.ORDERS);
+  const rowNum = SpreadsheetApp.getActiveSpreadsheet().getActiveRange().getRow();
+  const r = t.rows.filter(function (x) { return x.row === rowNum; })[0];
+  if (!r || r['Status'] !== 'DONE' || !r['Striven SO']) throw new Error('Select a DONE row in "' + SHEETS.ORDERS + '" first.');
+  const msg = String(r['Message']);
+  const num = function (label) { const m = new RegExp(label + ' (\\d+)').exec(msg); return m ? Number(m[1]) : 0; };
+  let soId = num('SO id');
+  if (!soId) {
+    const found = striven_('post', '/v1/sales-orders/search', { PageIndex: 0, PageSize: 2, Number: String(r['Striven SO']), CustomerId: Number(r['Striven Customer']) }) || {};
+    const hits = found.data || found.Data || [];
+    if (hits.length !== 1) throw new Error('Could not find exactly one Striven sales order ' + r['Striven SO'] + ' for customer ' + r['Striven Customer'] + '.');
+    soId = Number(hits[0].id || hits[0].Id);
+  }
+  const res = applyOrderParties_(soId, { contact: num('contact'), billToLocation: num('bill-to'), shipToLocation: num('ship-to') });
+  const text = res.missing.length ? 'Striven still does not show: ' + res.missing.join(', ') : 'Contact and addresses are now on sales order ' + r['Striven SO'] + '.';
+  updateRow_(t, r, { 'Message': msg.replace(/\. (NOT KEPT BY STRIVEN|Contact and addresses confirmed|Re-applied).*$/, '') + '. Re-applied: ' + text, 'Updated': new Date() });
+  SpreadsheetApp.getUi().alert(text);
+}
 
 /**
  * The shipping item. Service items are often left out of the Striven items report,
