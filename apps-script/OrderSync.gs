@@ -419,6 +419,28 @@ function exampleSalesOrderFor_(lines, data) {
  * Striven requires the type; the rest are copied when the example has them.
  */
 function exampleOrder_(exampleId) {
+  const ex = exampleOrderFields_(exampleId);
+  if (CONFIG.SALES_REP_EMAIL) ex.salesRep = salesRep_();
+  return ex;
+}
+
+/** The Striven employee with CONFIG.SALES_REP_EMAIL (GET /v1/employees, as cf_taskmapping uses it), cached. */
+function salesRep_() {
+  const p = PropertiesService.getScriptProperties();
+  const want = email_(CONFIG.SALES_REP_EMAIL);
+  const key = 'SALES_REP_' + want;
+  if (p.getProperty(key)) return JSON.parse(p.getProperty(key));
+  const json = striven_('get', '/v1/employees');
+  const rows = Array.isArray(json) ? json : (json && (json.data || json.Data || json.items || json.Items)) || [];
+  const hit = rows.filter(function (e) { return email_(e.email || e.Email || e.emailAddress || e.EmailAddress) === want; });
+  if (hit.length !== 1) throw new Error('Sales rep: ' + (hit.length ? hit.length + ' Striven employees have' : 'no Striven employee has') + ' email ' + CONFIG.SALES_REP_EMAIL + '.');
+  const rep = { id: Number(hit[0].id || hit[0].Id), name: String(hit[0].name || hit[0].Name || '') };
+  p.setProperty(key, JSON.stringify(rep));
+  log_('Sales rep for web orders: ' + rep.name + ' (employee ' + rep.id + ').');
+  return rep;
+}
+
+function exampleOrderFields_(exampleId) {
   if (!exampleId) throw new Error('Striven needs a sales order type: set CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID.');
   const p = PropertiesService.getScriptProperties();
   const key = 'SO_EXAMPLE_V2_' + exampleId;

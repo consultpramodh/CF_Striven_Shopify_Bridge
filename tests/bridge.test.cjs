@@ -44,7 +44,7 @@ function reset() {
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null,
     contacts: {}, locations: {}, contactsCreated: [], locationsCreated: [], customerUpdates: [], customerRecords: {}, failLocation: false };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
-  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 11451; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 11451; ctx.CONFIG.SALES_REP_EMAIL = ''; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
 
@@ -78,6 +78,7 @@ function strivenApi(method, url, body) {
   if (url.startsWith('https://report.')) { const i = Number(url.match(/pageindex=(\d+)/)[1]); return res(200, striven.reportPages[i]); }
   if (method === 'get' && /\/v1\/items\/\d+$/.test(url)) { const id = Number(url.split('/').pop()); return id === 1 ? res(200, { id: 1, name: 'Delivery Charge' }) : res(404, 'not found'); }
   if (method === 'get' && /\/v1\/customers\/61836$/.test(url)) { striven.templateReads = (striven.templateReads || 0) + 1; return res(200, { id: 61836, status: { id: 2, name: 'Active' }, phones: [{ id: 5, phoneType: { id: 4, name: 'Mobile' }, number: '(519) 555-0100' }] }); }
+  if (method === 'get' && url.endsWith('/v1/employees')) { striven.employeeReads = (striven.employeeReads || 0) + 1; return res(200, [{ id: 31, name: 'Spencer Bambek', email: 'spencer@example.com' }, { id: 42, name: 'Owner Person', email: 'Owner@Example.com' }]); }
   let m2;
   if ((m2 = url.match(/\/v1\/customers\/(\d+)\/contacts$/)) && method === 'get') return res(200, (striven.contacts[m2[1]] || []));
   if ((m2 = url.match(/\/v1\/customers\/(\d+)\/locations$/))) {
@@ -431,6 +432,19 @@ test('Without a usable example order the order stops before anything is created'
   ctx.syncOrders();
   assert.match(rows('Orders')[0].Message, /set CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID/);
   assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0, 'no customer created either');
+});
+
+test('Sales rep can be set by Striven employee email', () => {
+  ctx.CONFIG.SALES_REP_EMAIL = 'owner@example.com'; order();
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /rep "Owner Person"/);
+  live(); setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  assert.deepEqual(striven.salesOrders[0].salesRep, { id: 42 });
+  assert.equal(striven.employeeReads, 1, 'employee list read once, then cached');
+  ctx.CONFIG.SALES_REP_EMAIL = 'nobody@example.com'; order({ name: '#9999' }); ctx.syncOrders();
+  assert.match(rows('Orders')[1].Message, /no Striven employee has email nobody@example.com/);
+  assert.equal(striven.salesOrders.length, 1, 'nothing created when the rep is unknown');
 });
 
 console.log('TOTAL ' + passed + ' passed');
