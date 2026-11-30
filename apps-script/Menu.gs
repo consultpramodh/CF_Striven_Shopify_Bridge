@@ -44,8 +44,10 @@ function selfTest() {
   };
   const p = PropertiesService.getScriptProperties();
   check('Script Properties', function () {
-    const missing = ['SHOPIFY_STORE_DOMAIN', 'STRIVEN_CLIENT_ID', 'STRIVEN_CLIENT_SECRET'].filter(function (k) { return !p.getProperty(k); });
-    if (!p.getProperty('SHOPIFY_ADMIN_TOKEN') && !(p.getProperty('SHOPIFY_CLIENT_ID') && p.getProperty('SHOPIFY_CLIENT_SECRET'))) missing.push('SHOPIFY_ADMIN_TOKEN');
+    const missing = [];
+    if (!secret_('SHOPIFY_DOMAIN')) missing.push('SHOPIFY_STORE_DOMAIN');
+    if (!secret_('SHOPIFY_TOKEN') && !(secret_('SHOPIFY_CLIENT_ID') && secret_('SHOPIFY_CLIENT_SECRET'))) missing.push('SHOPIFY_ADMIN_ACCESS_TOKEN');
+    if (!(secret_('STRIVEN_CLIENT_ID') && secret_('STRIVEN_CLIENT_SECRET')) && !secret_('STRIVEN_ACCESS_TOKEN')) missing.push('Striven_CLIENT_ID + Striven_CLIENT_SECRET');
     if (missing.length) throw new Error('missing ' + missing.join(', '));
     return 'all set';
   });
@@ -53,7 +55,10 @@ function selfTest() {
     const d = shopify_('{ shop { name } productVariants(first: 1) { nodes { id } } }');
     return 'connected to "' + d.shop.name + '"';
   });
-  check('Striven connection', function () { strivenToken_(true); return 'token received'; });
+  check('Striven connection', function () {
+    strivenToken_(true);
+    return secret_('STRIVEN_CLIENT_ID') ? 'token received using Striven_CLIENT_ID' : 'using saved STRIVEN_ACCESS_TOKEN (may expire)';
+  });
   const columns = function (tab, needed) {
     const rows = readStriven_(tab);
     const missing = needed.filter(function (names) { return !names.some(function (n) { return rows[0][n] !== undefined; }); }).map(function (n) { return n[0]; });

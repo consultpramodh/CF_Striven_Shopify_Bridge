@@ -25,7 +25,7 @@ const rows = n => { const d = book[n].data; return d.slice(1).map(r => Object.fr
 const setCell = (n, rowIdx, h, v) => { const d = book[n].data; d[rowIdx + 1][d[0].indexOf(h)] = v; };
 
 /* ---------- External services ---------- */
-let props, shop, striven, pages, calls, mails, triggers;
+let props, shop, striven, pages, calls, mails, triggers, tokenRequests, shopTokensUsed;
 function reset() {
   book = {};
   strivenBook = {
@@ -38,15 +38,23 @@ function reset() {
   props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_x', STRIVEN_CLIENT_ID: 'id', STRIVEN_CLIENT_SECRET: 'sec' };
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null };
-  pages = {}; calls = []; mails = []; triggers = [];
+  pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
   ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
 
 function fetch(url, opt = {}) {
   calls.push(url);
-  if (url.endsWith('/graphql.json')) return res(200, shopifyApi(JSON.parse(opt.payload)));
-  if (url === 'https://api.striven.com/accesstoken') return res(200, { access_token: 'tok', expires_in: 3600 });
+  if (url.endsWith('/graphql.json')) {
+    shopTokensUsed.push(opt.headers['X-Shopify-Access-Token']);
+    if (opt.headers['X-Shopify-Access-Token'] === 'expired') return res(401, { errors: '[API] Invalid API key or access token' });
+    return res(200, shopifyApi(JSON.parse(opt.payload)));
+  }
+  if (url === 'https://api.striven.com/accesstoken') {
+    tokenRequests.push(opt.payload);
+    return opt.payload.client_secret === 'wrong' ? res(400, { error: 'invalid_client' }) : res(200, { access_token: 'tok', expires_in: 3600 });
+  }
+  if (url.endsWith('/admin/oauth/access_token')) { tokenRequests.push(opt.payload); return res(200, { access_token: 'client-token', expires_in: 86399 }); }
   if (url.startsWith('https://api.striven.com') || url.startsWith('https://report.')) return strivenApi(opt.method, url, opt.payload && JSON.parse(opt.payload));
   if (pages[url]) return res(200, pages[url]);
   return res(404, 'not found');
@@ -282,9 +290,32 @@ test('Self-test passes when everything is in place and names what is missing oth
   delete props.STRIVEN_CLIENT_SECRET;
   strivenBook['Striven Customer Locations'] = new Sheet('Striven Customer Locations', [['Customer ID', 'City'], [1, 'Toronto']]);
   r = ctx.selfTest();
-  assert.match(r[0], /❌ Script Properties: missing STRIVEN_CLIENT_SECRET/);
+  assert.match(r[0], /❌ Script Properties: missing Striven_CLIENT_ID \+ Striven_CLIENT_SECRET/);
   assert.match(r[5], /❌ .*missing column\(s\): Address 1, Postal Code/);
   assert.equal(shop.priceUpdates.length + striven.salesOrders.length + striven.customersCreated.length, 0, 'read-only');
+});
+
+test('Accepts the property names already in use, and signs in to Striven like ENTERNEWPART', () => {
+  props = { SHOPIFY_SHOP_DOMAIN: 'https://cf.myshopify.com/', SHOPIFY_ADMIN_ACCESS_TOKEN: 'shpat_x', Striven_CLIENT_ID: 'cid', Striven_CLIENT_SECRET: 'csec',
+    STRIVEN_BASE_URL: 'https://api.striven.com/v1/', STRIVEN_ACCESS_TOKEN: 'old', ItemsReport_API_KEY: 'ignored' };
+  const r = ctx.selfTest();
+  assert.ok(r.every(x => x.startsWith('✅')), r.join('\n'));
+  assert.match(r[2], /using Striven_CLIENT_ID/);
+  assert.deepEqual({ ...tokenRequests[0] }, { grant_type: 'client_credentials', client_id: 'cid', client_secret: 'csec', scope: 'api' });
+  assert.equal(shopTokensUsed[0], 'shpat_x');
+  ctx.CONFIG.ORDER_MODE = 'LIVE'; order(); ctx.syncOrders();
+  assert.equal(rows('Orders')[0].Status, 'DONE', 'base URL with /v1 is not doubled');
+});
+
+test('Wrong Striven secret is reported clearly; expired Shopify token falls back to client ID/secret', () => {
+  props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_ACCESS_TOKEN: 'expired', SHOPIFY_CLIENT_ID: 'sid', SHOPIFY_CLIENT_SECRET: 'ssec', Striven_CLIENT_ID: 'cid', Striven_CLIENT_SECRET: 'wrong' };
+  const r = ctx.selfTest();
+  assert.match(r[1], /✅ Shopify connection/);
+  assert.deepEqual(shopTokensUsed, ['expired', 'client-token']);
+  assert.match(r[2], /❌ Striven connection: Striven token request failed \(400\). Check Striven_CLIENT_ID/);
+  props.SHOPIFY_CLIENT_ID = ''; props.SHOPIFY_TOKEN_CACHE = '';
+  shopTokensUsed = [];
+  assert.match(ctx.selfTest()[1], /❌ Shopify connection: Shopify rejected the access token \(401\)/);
 });
 
 console.log('TOTAL ' + passed + ' passed');

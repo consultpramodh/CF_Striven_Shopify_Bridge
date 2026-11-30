@@ -2,12 +2,27 @@
  * Config.gs — settings and shared helpers for the Shopify ↔ Striven bridge.
  *
  * Edit CONFIG below for normal settings.
- * Secrets go in Project Settings → Script Properties (never in code):
- *   SHOPIFY_STORE_DOMAIN      e.g. classic-fireplace.myshopify.com
- *   SHOPIFY_ADMIN_TOKEN       Admin API access token  (or SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET)
- *   STRIVEN_CLIENT_ID         Striven API client ID
- *   STRIVEN_CLIENT_SECRET     Striven API client secret
+ * Secrets go in Project Settings → Script Properties (never in code). The names your other
+ * projects use are accepted (any one name per line is enough):
+ *   Shopify store      SHOPIFY_STORE_DOMAIN | SHOPIFY_SHOP_DOMAIN       (xxx.myshopify.com)
+ *   Shopify token      SHOPIFY_ADMIN_ACCESS_TOKEN | SHOPIFY_ADMIN_TOKEN
+ *                      and/or SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET (used if the token is missing or rejected)
+ *   Striven client     Striven_CLIENT_ID | STRIVEN_CLIENT_ID | CLIENT_ID
+ *                      Striven_CLIENT_SECRET | STRIVEN_CLIENT_SECRET | CLIENT_SECRET
+ *   Striven fallback   STRIVEN_ACCESS_TOKEN (used only if no client ID/secret)
+ *   Striven base URL   STRIVEN_BASE_URL (optional; default https://api.striven.com)
  */
+
+const SECRET_NAMES = {
+  SHOPIFY_DOMAIN: ['SHOPIFY_STORE_DOMAIN', 'SHOPIFY_SHOP_DOMAIN'],
+  SHOPIFY_TOKEN: ['SHOPIFY_ADMIN_ACCESS_TOKEN', 'SHOPIFY_ADMIN_TOKEN'],
+  SHOPIFY_CLIENT_ID: ['SHOPIFY_CLIENT_ID'],
+  SHOPIFY_CLIENT_SECRET: ['SHOPIFY_CLIENT_SECRET'],
+  STRIVEN_CLIENT_ID: ['Striven_CLIENT_ID', 'STRIVEN_CLIENT_ID', 'CLIENT_ID'],
+  STRIVEN_CLIENT_SECRET: ['Striven_CLIENT_SECRET', 'STRIVEN_CLIENT_SECRET', 'CLIENT_SECRET'],
+  STRIVEN_ACCESS_TOKEN: ['STRIVEN_ACCESS_TOKEN'],
+  STRIVEN_BASE_URL: ['STRIVEN_BASE_URL']
+};
 
 const CONFIG = {
   NOTIFY_EMAILS: '',                 // comma-separated; blank = only the Log sheet
@@ -48,36 +63,41 @@ const SHEETS = {
 /* ---------------- Shopify ---------------- */
 
 function shopify_(query, variables) {
-  const domain = prop_('SHOPIFY_STORE_DOMAIN', true).replace(/^https?:\/\//, '').replace(/\/$/, '');
+  const domain = secret_('SHOPIFY_DOMAIN', true).replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   const url = 'https://' + domain + '/admin/api/' + CONFIG.SHOPIFY_API_VERSION + '/graphql.json';
+  let useClientToken = false;
   for (let attempt = 1; attempt <= 3; attempt++) {
     const res = UrlFetchApp.fetch(url, {
       method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-      headers: { 'X-Shopify-Access-Token': shopifyToken_(domain) },
+      headers: { 'X-Shopify-Access-Token': shopifyToken_(domain, useClientToken) },
       payload: JSON.stringify({ query: query, variables: variables || {} })
     });
     const code = res.getResponseCode();
     let body = {};
     try { body = JSON.parse(res.getContentText()); } catch (e) { /* handled below */ }
-    const throttled = code === 429 || (body.errors || []).some(function (e) { return e.extensions && e.extensions.code === 'THROTTLED'; });
+    // A rejected saved token: try the app's client credentials once, if they are set.
+    if (code === 401 && !useClientToken && secret_('SHOPIFY_CLIENT_ID') && secret_('SHOPIFY_CLIENT_SECRET')) { useClientToken = true; continue; }
+    const throttled = code === 429 || [].concat(body.errors || []).some(function (e) { return e && e.extensions && e.extensions.code === 'THROTTLED'; });
     if ((throttled || code >= 500) && attempt < 3) { Utilities.sleep(2000 * attempt); continue; }
+    if (code === 401) throw new Error('Shopify rejected the access token (401). The token may have expired; check SHOPIFY_ADMIN_ACCESS_TOKEN.');
     if (code !== 200 || body.errors || !body.data) throw new Error('Shopify error ' + code + ': ' + JSON.stringify(body.errors || body).slice(0, 300));
     return body.data;
   }
 }
 
-function shopifyToken_(domain) {
+/** Saved Admin token; or, when missing/rejected, a client-credentials token cached until it expires. */
+function shopifyToken_(domain, useClientToken) {
   const p = PropertiesService.getScriptProperties();
-  if (p.getProperty('SHOPIFY_ADMIN_TOKEN')) return p.getProperty('SHOPIFY_ADMIN_TOKEN');
-  // Apps created in the Shopify Dev Dashboard: client-credentials token, cached until it expires.
+  if (!useClientToken && secret_('SHOPIFY_TOKEN')) return secret_('SHOPIFY_TOKEN');
   const cached = p.getProperty('SHOPIFY_TOKEN_CACHE');
   if (cached && Number(p.getProperty('SHOPIFY_TOKEN_EXPIRES')) > Date.now() + 60000) return cached;
   const res = UrlFetchApp.fetch('https://' + domain + '/admin/oauth/access_token', {
     method: 'post', muteHttpExceptions: true,
-    payload: { grant_type: 'client_credentials', client_id: prop_('SHOPIFY_CLIENT_ID', true), client_secret: prop_('SHOPIFY_CLIENT_SECRET', true) }
+    payload: { grant_type: 'client_credentials', client_id: secret_('SHOPIFY_CLIENT_ID', true), client_secret: secret_('SHOPIFY_CLIENT_SECRET', true) }
   });
-  const body = JSON.parse(res.getContentText() || '{}');
-  if (!body.access_token) throw new Error('Shopify token request failed (' + res.getResponseCode() + '). Set SHOPIFY_ADMIN_TOKEN instead.');
+  let body = {};
+  try { body = JSON.parse(res.getContentText() || '{}'); } catch (e) { /* handled below */ }
+  if (!body.access_token) throw new Error('Shopify token request with client ID/secret failed (' + res.getResponseCode() + '). Check SHOPIFY_ADMIN_ACCESS_TOKEN.');
   p.setProperty('SHOPIFY_TOKEN_CACHE', body.access_token);
   p.setProperty('SHOPIFY_TOKEN_EXPIRES', String(Date.now() + Number(body.expires_in || 3600) * 1000));
   return body.access_token;
@@ -86,11 +106,15 @@ function shopifyToken_(domain) {
 
 /* ---------------- Striven ---------------- */
 
+function strivenBase_() {
+  return (secret_('STRIVEN_BASE_URL') || 'https://api.striven.com').replace(/\/+$/, '').replace(/\/v\d+$/i, '');
+}
+
 function striven_(method, path, body) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     const options = { method: method, contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + strivenToken_(attempt > 1) } };
     if (body !== undefined) options.payload = JSON.stringify(body);
-    const res = UrlFetchApp.fetch(path.indexOf('http') === 0 ? path : 'https://api.striven.com' + path, options);
+    const res = UrlFetchApp.fetch(path.indexOf('http') === 0 ? path : strivenBase_() + path, options);
     const code = res.getResponseCode(), text = res.getContentText();
     if ((code === 401 || code === 429 || code >= 500) && attempt < 3) { Utilities.sleep(1500 * attempt); continue; }
     if (code < 200 || code > 299) throw new Error('Striven ' + method.toUpperCase() + ' ' + path.split('?')[0] + ' failed (' + code + '): ' + String(text).slice(0, 300));
@@ -98,19 +122,28 @@ function striven_(method, path, body) {
   }
 }
 
-/** Client-credentials token (api.striven.com/Help), cached until shortly before it expires. */
+/**
+ * Striven token from the client ID/secret, in the same form ENTERNEWPART uses in production
+ * (form fields to https://api.striven.com/accesstoken), cached until shortly before it expires.
+ * Without a client ID/secret, falls back to a saved STRIVEN_ACCESS_TOKEN.
+ */
 function strivenToken_(forceRefresh) {
   const p = PropertiesService.getScriptProperties();
+  const id = secret_('STRIVEN_CLIENT_ID'), secret = secret_('STRIVEN_CLIENT_SECRET');
+  if (!id || !secret) {
+    const saved = secret_('STRIVEN_ACCESS_TOKEN');
+    if (!saved) throw new Error('Set Striven_CLIENT_ID and Striven_CLIENT_SECRET in Script Properties.');
+    return saved;
+  }
   const cached = p.getProperty('STRIVEN_TOKEN_CACHE');
   if (!forceRefresh && cached && Number(p.getProperty('STRIVEN_TOKEN_EXPIRES')) > Date.now() + 300000) return cached;
-  const id = prop_('STRIVEN_CLIENT_ID', true);
   const res = UrlFetchApp.fetch('https://api.striven.com/accesstoken', {
     method: 'post', muteHttpExceptions: true,
-    headers: { Authorization: 'Basic ' + Utilities.base64Encode(id + ':' + prop_('STRIVEN_CLIENT_SECRET', true)) },
-    payload: { grant_type: 'client_credentials', ClientId: id }
+    payload: { grant_type: 'client_credentials', client_id: id, client_secret: secret, scope: 'api' }
   });
-  const body = JSON.parse(res.getContentText() || '{}');
-  if (!body.access_token) throw new Error('Striven token request failed (' + res.getResponseCode() + ').');
+  let body = {};
+  try { body = JSON.parse(res.getContentText() || '{}'); } catch (e) { /* handled below */ }
+  if (!body.access_token) throw new Error('Striven token request failed (' + res.getResponseCode() + '). Check Striven_CLIENT_ID and Striven_CLIENT_SECRET.');
   p.setProperty('STRIVEN_TOKEN_CACHE', body.access_token);
   p.setProperty('STRIVEN_TOKEN_EXPIRES', String(Date.now() + Number(body.expires_in || 3600) * 1000));
   return body.access_token;
@@ -202,10 +235,13 @@ function notify_(subject, lines) {
     lines.join('\n') + '\n\n' + SpreadsheetApp.getActiveSpreadsheet().getUrl());
 }
 
-function prop_(key, required) {
-  const v = PropertiesService.getScriptProperties().getProperty(key);
-  if (required && !v) throw new Error('Missing Script Property ' + key + ' (Project Settings → Script Properties).');
-  return v || '';
+/** Reads a secret by any of its accepted Script Property names (see SECRET_NAMES). */
+function secret_(key, required) {
+  const p = PropertiesService.getScriptProperties();
+  const names = SECRET_NAMES[key];
+  for (let i = 0; i < names.length; i++) { const v = p.getProperty(names[i]); if (v) return String(v).trim(); }
+  if (required) throw new Error('Missing Script Property ' + names.join(' or ') + ' (Project Settings → Script Properties).');
+  return '';
 }
 
 function money_(v) {
