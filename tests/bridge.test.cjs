@@ -18,7 +18,8 @@ class Sheet {
     insertCheckboxes: () => {} }; }
   clearContents() { this.data = []; } setFrozenRows() {} appendRow(v) { this.data.push(v.slice()); } deleteRows(s, n) { this.data.splice(s - 1, n); }
 }
-let book = {};
+let book = {}, strivenBook = {};
+const strivenSs = { getSheetByName: n => strivenBook[n] || null };
 const ss = { getSheetByName: n => book[n] || null, insertSheet: n => (book[n] = new Sheet(n)), deleteSheet: s => { delete book[s.name]; }, getUrl: () => 'https://sheet' };
 const rows = n => { const d = book[n].data; return d.slice(1).map(r => Object.fromEntries(d[0].map((h, i) => [h, r[i]]))); };
 const setCell = (n, rowIdx, h, v) => { const d = book[n].data; d[rowIdx + 1][d[0].indexOf(h)] = v; };
@@ -26,10 +27,13 @@ const setCell = (n, rowIdx, h, v) => { const d = book[n].data; d[rowIdx + 1][d[0
 /* ---------- External services ---------- */
 let props, shop, striven, pages, calls, mails, triggers;
 function reset() {
-  book = {
-    'Striven Items': new Sheet('Striven Items', [['ItemID', 'ItemNumber', 'Price'], [501, 'FP-100', 2000], [502, 'LOG-1', 50], [601, 'DUP', 1], [602, 'DUP', 1], [900, 'SHIP', 0]]),
-    'Striven Customers': new Sheet('Striven Customers', [['Customer ID', 'Name', 'Email', 'Phone'], [7001, 'Ann Smith', 'ann@example.com', '416-555-0100'], [7002, 'Twin A', 'twin@example.com', ''], [7003, 'Twin B', 'twin@example.com', '']]),
-    'Striven Locations': new Sheet('Striven Locations', [['Customer ID', 'Address 1', 'Postal Code'], [7004, '12 Maple Street', 'L4C 1A1']])
+  book = {};
+  strivenBook = {
+    Striven_Items: new Sheet('Striven_Items', [['Id', 'ItemNumber', 'ItemName', 'Price', 'MAPPricing', 'Manufacturer', 'ItemsSKU', 'ItemsUPC'],
+      [501, 'FP-100', 'Fireplace', 2000, 2199, 'Napoleon', '', '0123'], [502, 'LOG-1', 'Logs', 50, 0, 'Napoleon', '', ''],
+      [601, 'DUP', 'D1', 1, 0, '', '', ''], [602, 'DUP', 'D2', 1, 0, '', '', ''], [900, 'SHIP', 'Shipping', 0, 0, '', '', ''], [503, 'TR-7', 'Grill', 900, 0, 'Traeger', 'TFB-7', '']]),
+    Striven_Customers: new Sheet('Striven_Customers', [['Customer ID', 'Name', 'Email', 'Phone'], [7001, 'Ann Smith', 'ann@example.com', '416-555-0100'], [7002, 'Twin A', 'twin@example.com', ''], [7003, 'Twin B', 'twin@example.com', '']]),
+    'Striven Customer Locations': new Sheet('Striven Customer Locations', [['Customer ID', 'Address 1', 'Postal Code'], [7004, '12 Maple Street', 'L4C 1A1']])
   };
   props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_x', STRIVEN_CLIENT_ID: 'id', STRIVEN_CLIENT_SECRET: 'sec' };
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
@@ -67,7 +71,7 @@ function strivenApi(method, url, body) {
 const ctx = {
   console, Logger: { log() {} }, Date, Math, JSON, Number, String, Object, Array, RegExp, Error,
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
-  SpreadsheetApp: { getActiveSpreadsheet: () => ss },
+  SpreadsheetApp: { getActiveSpreadsheet: () => ss, openById: id => { assert.equal(id, '1U7dhJmUDUStamzy9qE7keWNlgmlDM-7wBxxsLPgkibU'); return strivenSs; } },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
   Utilities: { sleep() {}, base64Encode: s => Buffer.from(s).toString('base64') },
   UrlFetchApp: { fetch, fetchAll: reqs => reqs.map(r => fetch(r.url, r)) },
@@ -89,27 +93,29 @@ test('Reads price from JSON-LD, meta tags, and a custom pattern', () => {
   assert.equal(ctx.extractPrice_('<p>Call for price</p>'), null);
 });
 
-test('Manufacturer pages are read and recorded; failures are visible', () => {
-  book['Manufacturer Links'] = new Sheet('Manufacturer Links', [['SKU', 'URL', 'Price Pattern'], ['FP-100', 'https://mfr/fp100', ''], ['LOG-1', 'https://mfr/gone', ''], ['X', 'https://mfr/noprice', '']]);
-  pages['https://mfr/fp100'] = '<meta itemprop="price" content="2199">';
-  pages['https://mfr/noprice'] = '<p>Find a dealer</p>';
+test('Manufacturer pages are built from the item data, read, and re-read only when due', () => {
+  shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'LOG-1', 50), variant(3, 'TFB-7', 900), variant(4, 'DUP', 1)];
+  book['Manufacturer Sites'] = new Sheet('Manufacturer Sites', [['Manufacturer', 'Product URL', 'Price Pattern'], ['napoleon', 'https://napoleon.test/p/{itemnumber}', ''], ['Traeger', 'https://traeger.test/{sku}', 'Price: \\$([\\d,.]+)']]);
+  pages['https://napoleon.test/p/FP-100'] = '<meta itemprop="price" content="2249">';
+  pages['https://traeger.test/TFB-7'] = '<b>Price: $949.99</b>';
   const r = ctx.refreshManufacturerPrices();
-  assert.deepEqual({ ...r }, { checked: 3, found: 1 });
-  const out = rows('Manufacturer Links');
-  assert.deepEqual(out.map(x => [x['Manufacturer Price'], x.Status]), [[2199, 'OK'], ['', 'Page error 404'], ['', 'No price found on page']]);
+  assert.deepEqual({ ...r }, { products: 3, checked: 3, found: 2 });
+  assert.deepEqual(rows('Manufacturer Prices').map(x => [x.SKU, x.Manufacturer, x['Manufacturer Price'], x.Status]),
+    [['FP-100', 'Napoleon', 2249, 'OK'], ['LOG-1', 'Napoleon', '', 'Page error 404'], ['TFB-7', 'Traeger', 949.99, 'OK']]);
   calls = []; ctx.refreshManufacturerPrices();
-  assert.equal(calls.length, 0, 'recently checked pages are not re-read');
+  assert.equal(calls.filter(u => !u.endsWith('graphql.json')).length, 0, 'recently read pages are not read again');
 });
 
-test('Price check lists only mismatches and suggests the manufacturer price', () => {
-  shop.variants = [variant(1, 'FP-100', 1999), variant(2, 'LOG-1', 50), variant(3, 'NEW-9', 10), variant(4, 'DUP', 3)];
-  book['Manufacturer Links'] = new Sheet('Manufacturer Links', [['SKU', 'URL', 'Manufacturer Price'], ['FP-100', 'https://mfr/fp100', 2199]]);
-  assert.equal(ctx.runPriceCheck(), 2);
-  const [a, b] = rows('Price Check');
-  assert.equal(a.SKU, 'FP-100'); assert.equal(a['Suggested Price'], 2199);
-  assert.equal(a.Issue, 'Shopify ≠ manufacturer; Striven ≠ manufacturer; Shopify ≠ Striven');
-  assert.equal(b.SKU, 'DUP'); assert.equal(b['Suggested Price'], 1);
-  assert.match(mails[0].subject, /2 SKU/);
+test('Price check uses website price, falls back to Striven MAP, and lists only mismatches', () => {
+  shop.variants = [variant(1, 'FP-100', 1999), variant(2, 'LOG-1', 50), variant(3, 'TFB-7', 900), variant(4, 'DUP', 3)];
+  book['Manufacturer Prices'] = new Sheet('Manufacturer Prices', [['SKU', 'URL', 'Manufacturer Price'], ['TFB-7', 'https://traeger.test/TFB-7', 949.99]]);
+  assert.equal(ctx.runPriceCheck(), 3);
+  const [a, b, c] = rows('Price Check');
+  assert.equal(a.SKU, 'FP-100'); assert.equal(a['Suggested Price'], 2199); assert.equal(a['MAP Price'], 2199);
+  assert.equal(a.Issue, 'Shopify ≠ manufacturer (MAP); Striven ≠ manufacturer (MAP); Shopify ≠ Striven');
+  assert.equal(b.SKU, 'TFB-7'); assert.equal(b['Suggested Price'], 949.99); assert.equal(b.Issue, 'Shopify ≠ manufacturer (website); Striven ≠ manufacturer (website)');
+  assert.equal(c.SKU, 'DUP'); assert.equal(c.Issue, 'SKU on 2 Striven items'); assert.equal(c['Suggested Price'], '');
+  assert.match(mails[0].subject, /3 product/);
 });
 
 test('Sale items are flagged and never pre-approved', () => {
@@ -141,15 +147,6 @@ test('Push refuses when Shopify price changed since the check', () => {
   ctx.pushApprovedPrices();
   assert.match(rows('Price Check')[0].Result, /changed to 47.00/);
   assert.equal(shop.priceUpdates.length, 0);
-});
-
-/* ================= Striven report refresh ================= */
-test('Striven report loads page by page and replaces the sheet only when complete', () => {
-  props.STRIVEN_ITEMS_REPORT_URL = 'https://report.striven/items?x=1&pageindex=5';
-  striven.reportPages = [{ data: [{ ItemID: 1, ItemNumber: 'A' }], nextPage: 1 }, { data: [{ ItemID: 2, ItemNumber: 'B' }], nextPage: null }];
-  assert.equal(ctx.refreshStrivenReport_('STRIVEN_ITEMS_REPORT_URL', 'Striven Items'), true);
-  assert.deepEqual(book['Striven Items'].data, [['ItemID', 'ItemNumber'], [1, 'A'], [2, 'B']]);
-  assert.ok(!book['Striven Items (loading)']);
 });
 
 /* ================= Feature 2: order sync ================= */
@@ -214,6 +211,8 @@ test('No match → new customer created once, and remembered for the next order'
   assert.equal(striven.customersCreated[0].Name, 'Neil New');
   assert.deepEqual(rows('Orders').map(r => r['Striven Customer']), [8001, 8001]);
   assert.equal(rows('Orders')[1]['Customer Match'], 'matched by email');
+  assert.deepEqual(rows('Created Customers').map(r => [r['Customer ID'], r.Email]), [[8001, 'new@example.com']]);
+  assert.equal(strivenBook.Striven_Customers.data.length, 4, 'the shared Striven data is never written to');
 });
 
 test('Several matching customers → needs attention; typed ID resolves it', () => {
@@ -273,8 +272,8 @@ test('Address matching ignores case, punctuation and street abbreviations', () =
 /* ================= Setup ================= */
 test('Setup creates the sheets and one set of schedules', () => {
   ctx.setup(); ctx.setup();
-  assert.ok(book['Manufacturer Links'] && book['Orders']);
-  assert.deepEqual(triggers.sort(), ['refreshManufacturerPrices', 'refreshStrivenData', 'runPriceCheck', 'syncOrders']);
+  assert.ok(book['Manufacturer Sites'] && book['Orders']);
+  assert.deepEqual(triggers.sort(), ['refreshManufacturerPrices', 'runPriceCheck', 'syncOrders']);
 });
 
 console.log('TOTAL ' + passed + ' passed');

@@ -1,55 +1,72 @@
 /**
  * PriceSync.gs — Feature 1: price sync between Shopify, Striven and manufacturer websites.
  *
- * 1. refreshManufacturerPrices(): reads the price from each URL in "Manufacturer Links"
- *    (columns: SKU | URL | Price Pattern). Pages are re-read every CONFIG.MFR_RECHECK_DAYS.
- * 2. runPriceCheck(): compares Shopify, Striven and manufacturer prices per SKU and writes
- *    only the mismatches to "Price Check", then emails a summary.
+ * Uses the Striven items data (Manufacturer, Item Number / SKU, UPC, Price, MAPPricing).
+ * 1. refreshManufacturerPrices(): for each Shopify product, builds its manufacturer page from a
+ *    per-manufacturer URL pattern in "Manufacturer Sites" (e.g. https://brand.com/products/{sku})
+ *    and reads the price. Results go to "Manufacturer Prices"; pages are re-read every
+ *    CONFIG.MFR_RECHECK_DAYS.
+ * 2. runPriceCheck(): compares Shopify, Striven and the manufacturer price (website price, or
+ *    Striven's MAP price when no website price is known). Only mismatches go to "Price Check".
  * 3. pushApprovedPrices(): for rows you tick in "Approve", sets the Shopify price to
- *    "Suggested Price" after re-checking the live variant. Striven prices are reported,
- *    not changed.
+ *    "Suggested Price" after re-checking the live variant. Striven prices are reported, not changed.
  */
 
-const PRICE_HEADERS = ['SKU', 'Product', 'Shopify Price', 'Striven Price', 'Manufacturer Price', 'Issue',
+const MFR_SITE_HEADERS = ['Manufacturer', 'Product URL', 'Price Pattern'];
+const MFR_PRICE_HEADERS = ['SKU', 'Manufacturer', 'URL', 'Manufacturer Price', 'Checked At', 'Status'];
+const PRICE_HEADERS = ['SKU', 'Product', 'Shopify Price', 'Striven Price', 'MAP Price', 'Website Price', 'Issue',
   'Suggested Price', 'Approve', 'Result', 'Variant ID', 'Manufacturer URL'];
 
 
 /* ---------------- 1. Manufacturer prices ---------------- */
 
 function refreshManufacturerPrices() {
-  const t = readSheet_(SHEETS.MFR);
-  if (!t.sheet) throw new Error('Create the "' + SHEETS.MFR + '" sheet first (Setup).');
-  ['Manufacturer Price', 'Checked At', 'Status'].forEach(function (h) {
-    if (t.headers.indexOf(h) === -1) { t.sheet.getRange(1, t.headers.length + 1).setValue(h); t.headers.push(h); }
+  const sites = {};
+  readSheet_(SHEETS.MFR_SITES).rows.forEach(function (r) {
+    if (r['Manufacturer'] && r['Product URL']) sites[String(r['Manufacturer']).trim().toLowerCase()] = r;
   });
-  const due = t.rows.filter(function (r) {
-    return r['URL'] && (!r['Checked At'] || Date.now() - new Date(r['Checked At']).getTime() > CONFIG.MFR_RECHECK_DAYS * 86400000);
-  }).slice(0, CONFIG.MFR_PAGES_PER_RUN);
+  if (!Object.keys(sites).length) throw new Error('Add at least one row to "' + SHEETS.MFR_SITES + '" (Manufacturer | Product URL with {sku}).');
+  const items = strivenItemsBySku_();
+  const previous = {};
+  readSheet_(SHEETS.MFR_PRICES).rows.forEach(function (r) { previous[sku_(r['SKU'])] = r; });
 
-  let found = 0;
+  // One row per Shopify SKU whose Striven item's manufacturer has a URL pattern.
+  const rows = [];
+  fetchShopifyVariants_().forEach(function (v) {
+    const list = items[sku_(v.sku)] || [];
+    const site = list.length === 1 && sites[list[0].manufacturer.toLowerCase()];
+    if (!site || rows.some(function (x) { return sku_(x['SKU']) === sku_(v.sku); })) return;
+    const it = list[0];
+    const url = String(site['Product URL']).replace(/\{sku\}/gi, encodeURIComponent(it.sku || it.number))
+      .replace(/\{itemnumber\}/gi, encodeURIComponent(it.number)).replace(/\{upc\}/gi, encodeURIComponent(it.upc));
+    const prev = previous[sku_(v.sku)];
+    const fresh = prev && prev['URL'] === url && prev['Checked At'] && Date.now() - new Date(prev['Checked At']).getTime() < CONFIG.MFR_RECHECK_DAYS * 86400000;
+    rows.push(fresh ? prev : { 'SKU': v.sku, 'Manufacturer': it.manufacturer, 'URL': url, pattern: site['Price Pattern'], due: true });
+  });
+
+  const due = rows.filter(function (r) { return r.due; }).slice(0, CONFIG.MFR_PAGES_PER_RUN);
   for (let i = 0; i < due.length; i += 20) {
     const batch = due.slice(i, i + 20);
     const responses = UrlFetchApp.fetchAll(batch.map(function (r) {
-      return { url: String(r['URL']).trim(), muteHttpExceptions: true, followRedirects: true, headers: { 'User-Agent': 'Mozilla/5.0 (price check)' } };
+      return { url: r['URL'], muteHttpExceptions: true, followRedirects: true, headers: { 'User-Agent': 'Mozilla/5.0 (price check)' } };
     }));
     batch.forEach(function (r, j) {
       const code = responses[j].getResponseCode();
-      const price = code === 200 ? extractPrice_(responses[j].getContentText(), r['Price Pattern']) : null;
-      if (price !== null) found++;
-      updateRow_(t, r, {
-        'Manufacturer Price': price === null ? '' : price,
-        'Checked At': new Date(),
-        'Status': code !== 200 ? 'Page error ' + code : price === null ? 'No price found on page' : 'OK'
-      });
+      const price = code === 200 ? extractPrice_(responses[j].getContentText(), r.pattern) : null;
+      r['Manufacturer Price'] = price === null ? '' : price;
+      r['Checked At'] = new Date();
+      r['Status'] = code !== 200 ? 'Page error ' + code : price === null ? 'No price found on page' : 'OK';
     });
   }
-  log_('Manufacturer pages checked: ' + due.length + ', prices found: ' + found);
-  return { checked: due.length, found: found };
+  writeSheet_(SHEETS.MFR_PRICES, MFR_PRICE_HEADERS, rows);
+  const found = due.filter(function (r) { return r['Status'] === 'OK'; }).length;
+  log_('Manufacturer pages: ' + rows.length + ' products, ' + due.length + ' read now, ' + found + ' prices found.');
+  return { products: rows.length, checked: due.length, found: found };
 }
 
 /**
- * Finds a price in a product page. Tries, in order: the row's own Price Pattern (a regex whose
- * first group is the price), schema.org JSON-LD offers, then common price meta tags.
+ * Finds a price in a product page. Tries, in order: the manufacturer's own Price Pattern (a regex
+ * whose first group is the price), schema.org JSON-LD offers, then common price meta tags.
  */
 function extractPrice_(html, pattern) {
   if (pattern) {
@@ -85,52 +102,58 @@ function jsonLdPrice_(node) {
 /* ---------------- 2. Price check ---------------- */
 
 function runPriceCheck() {
-  const striven = {};
-  readSheet_(SHEETS.ITEMS).rows.forEach(function (r) {
-    const sku = sku_(pick_(r, ['ItemNumber', 'Item Number', 'SKU']));
-    if (sku) striven[sku] = money_(pick_(r, ['Price', 'ItemPrice', 'Sales Price']));
-  });
-  if (!Object.keys(striven).length) throw new Error('"' + SHEETS.ITEMS + '" is empty: run Refresh Striven Data first.');
-  const mfr = {};
-  readSheet_(SHEETS.MFR).rows.forEach(function (r) {
-    if (r['SKU'] && money_(r['Manufacturer Price']) !== null) mfr[sku_(r['SKU'])] = { price: money_(r['Manufacturer Price']), url: r['URL'] };
+  const items = strivenItemsBySku_();
+  const website = {};
+  readSheet_(SHEETS.MFR_PRICES).rows.forEach(function (r) {
+    if (money_(r['Manufacturer Price']) !== null) website[sku_(r['SKU'])] = { price: money_(r['Manufacturer Price']), url: r['URL'] };
   });
   const previous = {};
   readSheet_(SHEETS.PRICES).rows.forEach(function (r) { previous[r['Variant ID']] = r; });
 
-  const rows = comparePrices_(fetchShopifyVariants_(), striven, mfr, previous);
+  const rows = comparePrices_(fetchShopifyVariants_(), items, website, previous);
   writeSheet_(SHEETS.PRICES, PRICE_HEADERS, rows).getRange(2, PRICE_HEADERS.indexOf('Approve') + 1, Math.max(rows.length, 1), 1).insertCheckboxes();
 
   const counts = {};
   rows.forEach(function (r) { r['Issue'].split('; ').forEach(function (i) { counts[i] = (counts[i] || 0) + 1; }); });
-  notify_('Price check: ' + rows.length + ' SKU(s) need attention', Object.keys(counts).map(function (k) { return counts[k] + ' × ' + k; }));
+  notify_('Price check: ' + rows.length + ' product(s) need attention', Object.keys(counts).map(function (k) { return counts[k] + ' × ' + k; }));
   return rows.length;
 }
 
-/** Pure comparison. The manufacturer price is the reference when known; otherwise Striven's. */
-function comparePrices_(variants, striven, mfr, previous) {
+/**
+ * Pure comparison. Manufacturer price = website price, else Striven MAP (when above zero).
+ * Suggested price = manufacturer price, else the Striven price.
+ */
+function comparePrices_(variants, items, website, previous) {
   const tol = CONFIG.PRICE_TOLERANCE + 1e-9;
+  const differs = function (a, b) { return a !== null && b !== null && Math.abs(a - b) > tol; };
   const out = [];
   variants.forEach(function (v) {
-    const sku = sku_(v.sku);
-    if (!sku) return;
-    const shop = money_(v.price), sv = striven[sku] === undefined ? null : striven[sku], m = mfr[sku] ? mfr[sku].price : null;
+    const key = sku_(v.sku);
+    if (!key) return;
+    const list = items[key] || [];
+    const shop = money_(v.price);
+    const it = list.length === 1 ? list[0] : null;
+    const sv = it ? it.price : null;
+    const map = it && it.map > 0 ? it.map : null;
+    const web = website[key] ? website[key].price : null;
+    const mfr = web !== null ? web : map;
+    const source = web !== null ? 'website' : 'MAP';
     const issues = [];
-    if (m !== null && Math.abs(shop - m) > tol) issues.push('Shopify ≠ manufacturer');
-    if (m !== null && sv !== null && Math.abs(sv - m) > tol) issues.push('Striven ≠ manufacturer');
-    if (sv !== null && Math.abs(shop - sv) > tol) issues.push('Shopify ≠ Striven');
+    if (list.length > 1) issues.push('SKU on ' + list.length + ' Striven items');
+    if (differs(shop, mfr)) issues.push('Shopify ≠ manufacturer (' + source + ')');
+    if (differs(sv, mfr)) issues.push('Striven ≠ manufacturer (' + source + ')');
+    if (differs(shop, sv)) issues.push('Shopify ≠ Striven');
     if (!issues.length) return;
-    if (sv === null && striven[sku] === undefined) issues.push('Not in Striven');
     const onSale = money_(v.compareAtPrice) !== null && money_(v.compareAtPrice) > shop;
     if (onSale) issues.push('On sale in Shopify');
-    const suggested = m !== null ? m : sv;
+    const suggested = mfr !== null ? mfr : sv;
     const prev = previous[v.id];
     const keepApproval = prev && prev['Approve'] === true && money_(prev['Suggested Price']) === suggested;
     out.push({
       'SKU': v.sku, 'Product': v.title, 'Shopify Price': shop, 'Striven Price': sv === null ? '' : sv,
-      'Manufacturer Price': m === null ? '' : m, 'Issue': issues.join('; '),
-      'Suggested Price': suggested === null ? '' : suggested, 'Approve': keepApproval && !onSale,
-      'Result': '', 'Variant ID': v.id, 'Manufacturer URL': mfr[sku] ? mfr[sku].url : ''
+      'MAP Price': map === null ? '' : map, 'Website Price': web === null ? '' : web, 'Issue': issues.join('; '),
+      'Suggested Price': suggested === null ? '' : suggested, 'Approve': !!keepApproval && !onSale,
+      'Result': '', 'Variant ID': v.id, 'Manufacturer URL': website[key] ? website[key].url : ''
     });
   });
   return out;

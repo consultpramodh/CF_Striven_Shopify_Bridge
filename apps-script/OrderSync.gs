@@ -126,21 +126,25 @@ function processOrder_(t, r, data) {
 
 /* ---------------- Customer matching ---------------- */
 
-/** Loads Striven items, customers and locations from the report sheets into lookup maps. */
+const NEW_CUSTOMER_HEADERS = ['Customer ID', 'Name', 'Email', 'Phone', 'Address 1', 'Postal Code', 'Created', 'Shopify Order'];
+
+/**
+ * Builds lookups from the Striven data tabs, plus customers this project created since
+ * (kept in "Created Customers" until the Striven data catches up).
+ */
 function loadStrivenLookups_() {
   const data = { itemsBySku: {}, byEmail: {}, byPhone: {}, byAddress: {} };
   const add = function (map, key, id) { if (!key || !id) return; map[key] = map[key] || []; if (map[key].indexOf(id) === -1) map[key].push(id); };
-  readSheet_(SHEETS.ITEMS).rows.forEach(function (r) {
-    add(data.itemsBySku, sku_(pick_(r, ['ItemNumber', 'Item Number', 'SKU'])), Number(pick_(r, ['ItemID', 'Item ID', 'ItemId', 'Id'])));
-  });
-  const customers = readSheet_(SHEETS.CUSTOMERS).rows;
-  if (!customers.length) throw new Error('"' + SHEETS.CUSTOMERS + '" is empty: run Refresh Striven Data.');
+  const items = strivenItemsBySku_();
+  Object.keys(items).forEach(function (k) { items[k].forEach(function (it) { add(data.itemsBySku, k, it.id); }); });
+  const customers = readStriven_(CONFIG.STRIVEN_CUSTOMERS_TAB).concat(readSheet_(SHEETS.NEW_CUSTOMERS).rows);
   customers.forEach(function (r) {
     const id = Number(pick_(r, ['Customer ID', 'CustomerID', 'CustomerId', 'Id']));
     String(pick_(r, ['Email', 'Customer Email', 'Primary Email'])).split(/[;,\s]+/).forEach(function (e) { add(data.byEmail, email_(e), id); });
     add(data.byPhone, phone_(pick_(r, ['Phone', 'Primary Phone', 'Phone Number'])), id);
+    if (r['Address 1'] !== undefined && r['Created'] !== undefined) add(data.byAddress, address_(r['Address 1'], r['Postal Code']), id);
   });
-  readSheet_(SHEETS.LOCATIONS).rows.forEach(function (r) {
+  readStriven_(CONFIG.STRIVEN_LOCATIONS_TAB).forEach(function (r) {
     add(data.byAddress, address_(pick_(r, ['Address 1', 'Address1', 'Address Line 1', 'Street']), pick_(r, ['Postal Code', 'PostalCode', 'Zip', 'ZipCode'])),
       Number(pick_(r, ['Customer ID', 'CustomerID', 'CustomerId'])));
   });
@@ -173,10 +177,9 @@ function createCustomer_(o, data) {
   remember(data.byEmail, email_(o.email));
   remember(data.byPhone, phone_(o.phone || a.phone));
   remember(data.byAddress, address_(a.address1, a.zip));
-  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEETS.CUSTOMERS);
-  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
-  const values = { 'Customer ID': id, 'CustomerID': id, 'CustomerId': id, 'Id': id, 'Name': customerName_(o), 'Customer Name': customerName_(o), 'Email': o.email || '', 'Phone': o.phone || a.phone || '' };
-  sh.appendRow(headers.map(function (h) { return values[h] === undefined ? '' : values[h]; }));
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(SHEETS.NEW_CUSTOMERS) || writeSheet_(SHEETS.NEW_CUSTOMERS, NEW_CUSTOMER_HEADERS, []);
+  sh.appendRow([id, customerName_(o), o.email || '', o.phone || a.phone || '', a.address1 || '', a.zip || '', new Date(), o.name]);
   log_('Created Striven customer ' + id + ' for ' + o.name);
   return id;
 }

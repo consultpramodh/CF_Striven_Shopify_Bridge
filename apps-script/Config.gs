@@ -7,13 +7,17 @@
  *   SHOPIFY_ADMIN_TOKEN       Admin API access token  (or SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET)
  *   STRIVEN_CLIENT_ID         Striven API client ID
  *   STRIVEN_CLIENT_SECRET     Striven API client secret
- *   STRIVEN_ITEMS_REPORT_URL      Striven report API URL: items (needs Item ID, Item Number, Price)
- *   STRIVEN_CUSTOMERS_REPORT_URL  Striven report API URL: customers (Customer ID, Name, Email, Phone)
- *   STRIVEN_LOCATIONS_REPORT_URL  Striven report API URL: customer locations (Customer ID, Address 1, Postal Code)
  */
 
 const CONFIG = {
   NOTIFY_EMAILS: '',                 // comma-separated; blank = only the Log sheet
+
+  // Where the Striven data already lives (read only). Blank ID = this spreadsheet.
+  // Defaults: the tabs kept up to date in the "Shopify/Striven SYNC" sheet.
+  STRIVEN_DATA_SPREADSHEET_ID: '1U7dhJmUDUStamzy9qE7keWNlgmlDM-7wBxxsLPgkibU',
+  STRIVEN_ITEMS_TAB: 'Striven_Items',
+  STRIVEN_CUSTOMERS_TAB: 'Striven_Customers',
+  STRIVEN_LOCATIONS_TAB: 'Striven Customer Locations',
   SHOPIFY_API_VERSION: '2026-07',
 
   // Feature 1 — price sync
@@ -32,10 +36,9 @@ const CONFIG = {
 };
 
 const SHEETS = {
-  ITEMS: 'Striven Items',
-  CUSTOMERS: 'Striven Customers',
-  LOCATIONS: 'Striven Locations',
-  MFR: 'Manufacturer Links',
+  MFR_SITES: 'Manufacturer Sites',
+  MFR_PRICES: 'Manufacturer Prices',
+  NEW_CUSTOMERS: 'Created Customers',
   PRICES: 'Price Check',
   ORDERS: 'Orders',
   LOG: 'Log'
@@ -114,59 +117,31 @@ function strivenToken_(forceRefresh) {
 }
 
 /**
- * Copies a Striven custom report into a sheet. Large reports continue across runs:
- * pages go to a hidden "(loading)" sheet, which replaces the real one only when the
- * last page (nextPage = null) arrives, so a half-loaded report is never used.
- * Returns true when the sheet is complete.
+ * Reads a tab of Striven data (items, customers, locations) as row objects.
+ * The data is maintained elsewhere; this project never writes to it.
  */
-function refreshStrivenReport_(urlProperty, sheetName) {
-  const p = PropertiesService.getScriptProperties();
-  const url = prop_(urlProperty, true).replace(/([?&])page(index|size)=[^&]*/ig, '$1').replace(/[?&]+$/, '');
-  const pageKey = 'REPORT_PAGE_' + sheetName;
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const loadingName = sheetName + ' (loading)';
-  let page = Number(p.getProperty(pageKey) || 0);
-  let loading = ss.getSheetByName(loadingName);
-  if (page === 0 || !loading) { if (loading) ss.deleteSheet(loading); loading = ss.insertSheet(loadingName); loading.hideSheet(); page = 0; }
-  const started = Date.now();
-
-  while (Date.now() - started < 240000) {
-    const json = striven_('get', url + (url.indexOf('?') === -1 ? '?' : '&') + 'pageindex=' + page + '&pagesize=1000');
-    const rows = Array.isArray(json) ? json : (json && (json.data || json.Data || json.rows || json.Rows)) || [];
-    if (rows.length) {
-      const headers = loading.getLastRow() ? loading.getRange(1, 1, 1, loading.getLastColumn()).getValues()[0] : Object.keys(rows[0]);
-      if (!loading.getLastRow()) loading.getRange(1, 1, 1, headers.length).setValues([headers]);
-      loading.getRange(loading.getLastRow() + 1, 1, rows.length, headers.length)
-        .setValues(rows.map(function (r) { return headers.map(function (h) { return r[h] === null || r[h] === undefined ? '' : r[h]; }); }));
-    }
-    const last = !json || Array.isArray(json) ? rows.length === 0 : json.nextPage === null || json.nextPage === undefined;
-    if (last) {
-      const old = ss.getSheetByName(sheetName);
-      if (old) ss.deleteSheet(old);
-      loading.setName(sheetName).showSheet();
-      p.deleteProperty(pageKey);
-      log_('Refreshed ' + sheetName + ': ' + Math.max(0, loading.getLastRow() - 1) + ' rows.');
-      return true;
-    }
-    page++;
-    p.setProperty(pageKey, String(page));
-  }
-  return false;
+function readStriven_(tab) {
+  const ss = CONFIG.STRIVEN_DATA_SPREADSHEET_ID ? SpreadsheetApp.openById(CONFIG.STRIVEN_DATA_SPREADSHEET_ID) : SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(tab);
+  if (!sh || sh.getLastRow() < 2) throw new Error('Striven data tab "' + tab + '" is missing or empty.');
+  const values = sh.getDataRange().getValues();
+  const headers = values[0].map(String);
+  return values.slice(1).map(function (v) { const o = {}; headers.forEach(function (h, j) { o[h] = v[j]; }); return o; });
 }
 
-/** Refreshes all three Striven reports; if time runs out, continues in a minute. */
-function refreshStrivenData() {
-  const done = refreshStrivenReport_('STRIVEN_ITEMS_REPORT_URL', SHEETS.ITEMS) &&
-    refreshStrivenReport_('STRIVEN_CUSTOMERS_REPORT_URL', SHEETS.CUSTOMERS) &&
-    refreshStrivenReport_('STRIVEN_LOCATIONS_REPORT_URL', SHEETS.LOCATIONS);
-  if (!done) ScriptApp.newTrigger('continueStrivenRefresh').timeBased().after(60 * 1000).create();
-  return done;
-}
-
-/** One-off continuation: removes its own trigger, then carries on. */
-function continueStrivenRefresh() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'continueStrivenRefresh') ScriptApp.deleteTrigger(t); });
-  refreshStrivenData();
+/** Striven items keyed by SKU (Item Number, plus the separate SKU field when it differs). */
+function strivenItemsBySku_() {
+  const out = {};
+  readStriven_(CONFIG.STRIVEN_ITEMS_TAB).forEach(function (r) {
+    const item = {
+      id: Number(pick_(r, ['Id', 'ItemId', 'ItemID', 'Item ID'])), number: String(pick_(r, ['ItemNumber', 'Item Number'])),
+      price: money_(pick_(r, ['Price', 'ItemPrice', 'Item Price'])), map: money_(pick_(r, ['MAPPricing', 'MAP Pricing', 'MAPPrice', 'MAP Price'])),
+      manufacturer: String(pick_(r, ['Manufacturer', 'ManufacturerName', 'Manufacturer Name'])).trim(),
+      sku: String(pick_(r, ['ItemsSKU', 'ItemSKU', 'Item SKU', 'SKU'])).trim(), upc: String(pick_(r, ['ItemsUPC', 'ItemUPC', 'Item UPC', 'UPC'])).trim()
+    };
+    [sku_(item.number), sku_(item.sku)].filter(function (k, i, a) { return k && a.indexOf(k) === i; }).forEach(function (k) { (out[k] = out[k] || []).push(item); });
+  });
+  return out;
 }
 
 
