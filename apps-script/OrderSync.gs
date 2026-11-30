@@ -305,15 +305,21 @@ function completeCustomer_(customerId, o) {
   const rows = locs.data || locs.Data || [];
   const findLoc = function (a) {
     const key = address_(a.address1, a.zip);
-    return rows.filter(function (l) { const ad = l.address || {}; return key && address_(ad.address1, ad.postalCode) === key; })[0];
+    return rows.filter(function (l) {
+      const ad = l.address || l.Address || {};
+      const street = ad.address1 || ad.Address1 || ad.addressLine1 || ad.line1;
+      const zip = ad.postalCode || ad.PostalCode || ad.zip || ad.zipCode;
+      return key && (address_(street, zip) === key || fullAddress_(ad.fullAddress || ad.FullAddress, zip) === key);
+    })[0];
   };
   const ensureLoc = function (a, label, primary) {
     const found = findLoc(a);
     if (found) return Number(found.id);
     if (!a.address1) return 0;
-    const loc = { name: label, isPrimary: primary, address: strivenAddress_(a) };
+    // Locations are their own resource (each carries customer{id}); /v1/customers/{id}/locations is read-only (405).
+    const loc = { customer: { id: customerId }, name: label, isPrimary: primary, address: strivenAddress_(a) };
     if (phone) loc.phones = [phone];
-    const l = striven_('post', '/v1/customers/' + customerId + '/locations', loc);
+    const l = striven_('post', '/v1/locations', loc);
     const id = Number(l && (l.id || l.Id));
     if (!id) throw new Error('Striven did not return the new location ID.');
     rows.push({ id: id, address: loc.address });
