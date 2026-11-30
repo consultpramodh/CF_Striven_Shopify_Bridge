@@ -19,7 +19,7 @@ function onOpen() {
 
 /**
  * Creates the sheets and the schedule:
- *   Variance  daily 6–7am    Manufacturer websites  weekly, Monday 5–6am    Order sync  every 15 minutes
+ *   Variance  daily 6–7am    Manufacturer websites  weekly, Monday 5–6am    Order sync  every hour
  */
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -29,7 +29,7 @@ function setup() {
   ScriptApp.getProjectTriggers().forEach(function (t) { if (handlers.indexOf(t.getHandlerFunction()) !== -1) ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('buildVariance').timeBased().everyDays(1).atHour(6).create();
   ScriptApp.newTrigger('checkManufacturerPrices').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(5).create();
-  ScriptApp.newTrigger('syncOrders').timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger('syncOrders').timeBased().everyHours(1).create();
   log_('Setup complete. Order mode: ' + CONFIG.ORDER_MODE);
 }
 

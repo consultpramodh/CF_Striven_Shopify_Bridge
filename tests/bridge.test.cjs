@@ -25,7 +25,7 @@ const rows = n => { const d = book[n].data; return d.slice(1).map(r => Object.fr
 const setCell = (n, rowIdx, h, v) => { const d = book[n].data; d[rowIdx + 1][d[0].indexOf(h)] = v; };
 
 /* ---------- External services ---------- */
-let props, shop, striven, pages, calls, mails, triggers, tokenRequests, shopTokensUsed;
+let props, shop, striven, pages, calls, mails, triggers, tokenRequests, shopTokensUsed, hourly = [];
 function reset() {
   book = {};
   strivenBook = {
@@ -197,7 +197,7 @@ const ctx = {
   UrlFetchApp: { fetch, fetchAll: reqs => reqs.map(r => fetch(r.url, r)) },
   MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }) },
   ScriptApp: { WeekDay: { MONDAY: 'MONDAY' }, getProjectTriggers: () => triggers.map(h => ({ getHandlerFunction: () => h })), deleteTrigger: t => { triggers = triggers.filter(h => h !== t.getHandlerFunction()); },
-    newTrigger: h => { const b = { timeBased: () => b, after: () => b, everyDays: () => b, atHour: () => b, everyMinutes: () => b, onWeekDay: () => b, create: () => triggers.push(h) }; return b; } }
+    newTrigger: h => { const b = { timeBased: () => b, after: () => b, everyDays: () => b, atHour: () => b, everyMinutes: () => b, everyHours: () => { hourly.push(h); return b; }, onWeekDay: () => b, create: () => triggers.push(h) }; return b; } }
 };
 vm.createContext(ctx);
 for (const f of ['Config.gs', 'PriceSync.gs', 'OrderSync.gs', 'Menu.gs']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script', f), 'utf8').replace(/^const (CONFIG|SHEETS)\b/m, 'var $1'), ctx, { filename: f });
@@ -483,6 +483,7 @@ test('Setup creates the sheets and one set of schedules', () => {
   ctx.setup(); ctx.setup();
   assert.ok(book['Manufacturer Sites'] && book['Orders']);
   assert.deepEqual(triggers.sort(), ['buildVariance', 'checkManufacturerPrices', 'syncOrders']);
+  assert.ok(hourly.includes('syncOrders'), 'order sync runs every hour');
 });
 
 test('Self-test passes when everything is in place and names what is missing otherwise', () => {
@@ -670,6 +671,23 @@ test('A DONE row set back to NEW never creates a second sales order', () => {
   assert.equal(striven.salesOrders.length, 1);
   assert.equal(rows('Orders')[0].Status, 'NEEDS ATTENTION');
   assert.match(rows('Orders')[0].Message, /Already has Striven SO 30001; not creating another/);
+});
+
+test('Each sync run emails one summary of the sales orders it created, plus problems', () => {
+  live(); ctx.CONFIG.STRIVEN_WEB_URL = 'https://acme.striven.com';
+  order({ shippingAddress: { name: 'Ann', address1: '1 King St', city: 'Toronto', provinceCode: 'ON', zip: 'm5h1a1', countryCodeV2: 'CA' } });
+  order({ name: '#3001', lineItems: { nodes: [{ sku: 'NOPE', name: 'X', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '1' } } }] } });
+  mails = [];
+  ctx.syncOrders();
+  assert.equal(mails.length, 1);
+  const mail = mails[0];
+  assert.match(mail.subject, /1 Shopify order\(s\) created in Striven, 1 need attention/);
+  assert.match(mail.body, /Shopify #\d+  →  Striven SO 30001  \(https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001\)/);
+  assert.match(mail.body, /Customer:  Ann Smith \(Striven 7001, matched by email\)/);
+  assert.match(mail.body, /Ship to:   1 King St, Toronto, ON, M5H 1A1/);
+  assert.match(mail.body, /1 × Fireplace @ 2000.00/);
+  assert.match(mail.body, /Needs attention:\n  #3001: Unmatched: NOPE/);
+  ctx.CONFIG.STRIVEN_WEB_URL = '';
 });
 
 console.log('TOTAL ' + passed + ' passed');

@@ -1,7 +1,7 @@
 /**
  * OrderSync.gs — Feature 2: Shopify order → Striven customer (existing or new) → Striven sales order.
  *
- * syncOrders() runs every 15 minutes:
+ * syncOrders() runs every hour (and from the menu); each run emails a summary of the sales orders it created:
  *   1. Adds newly paid Shopify orders to the "Orders" sheet as NEW.
  *   2. For each NEW order: finds the Striven customer by email, then phone, then address
  *      (street + postal code). One match = existing customer. No match = new customer.
@@ -29,13 +29,14 @@ function syncOrders() {
     const todo = t.rows.filter(function (r) { return r['Status'] === 'NEW'; }).slice(0, CONFIG.ORDERS_PER_RUN);
     if (!todo.length) return;
     const data = loadStrivenLookups_();
-    const problems = [];
+    const problems = [], created = [];
     todo.forEach(function (r) {
-      try { processOrder_(t, r, data); }
+      try { const summary = processOrder_(t, r, data); if (summary && summary.soNumber) created.push(summary); }
       catch (e) { updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': e.message.slice(0, 500), 'Updated': new Date() }); }
       if (r['Status'] === 'NEEDS ATTENTION') problems.push(r['Shopify Order'] + ': ' + r['Message']);
     });
-    if (problems.length) notify_(problems.length + ' Shopify order(s) need attention', problems);
+    if (created.length) emailCreatedOrders_(created, problems);
+    else if (problems.length) notify_(problems.length + ' Shopify order(s) need attention', problems);
   } finally {
     lock.releaseLock();
   }
@@ -158,6 +159,37 @@ function processOrder_(t, r, data) {
     try { shopify_('mutation($id: ID!, $t: [String!]!) { tagsAdd(id: $id, tags: $t) { userErrors { message } } }', { id: o.id, t: ['striven-so-' + soNumber] }); }
     catch (e) { log_('Could not tag ' + o.name + ' (needs write_orders scope): ' + e.message); }
   }
+  const bill = o.billingAddress || o.shippingAddress || {}, ship = o.shippingAddress || bill;
+  return {
+    shopifyOrder: o.name, customerName: customerName_(o), email: o.email || '', phone: o.phone || ship.phone || '',
+    customerId: customerId, customerHow: how, soNumber: soNumber, soId: soId, type: ex.type.name, rep: ex.salesRep ? ex.salesRep.name : '',
+    lines: lines.map(function (l) { return l.qty + ' × ' + l.description + ' @ ' + l.price.toFixed(2); }),
+    pretax: subtotal, total: money_(r['Total']), contactId: contact.id,
+    billTo: [bill.address1, bill.city, bill.provinceCode, postal_(bill.zip)].filter(Boolean).join(', '),
+    shipTo: isPickup_(o) ? 'Pickup' : [ship.address1, ship.city, ship.provinceCode, postal_(ship.zip)].filter(Boolean).join(', '),
+    partiesMissing: parties.missing
+  };
+}
+
+/** One email per sync run: every sales order created, then anything that needs attention. */
+function emailCreatedOrders_(created, problems) {
+  const base = String(CONFIG.STRIVEN_WEB_URL || '').replace(/\/+$/, '');
+  const blocks = created.map(function (c) {
+    return [
+      'Shopify ' + c.shopifyOrder + '  →  Striven SO ' + c.soNumber + (base && c.soId ? '  (' + base + '/next/crm#/sales-orders/' + c.soId + ')' : ''),
+      '  Customer:  ' + c.customerName + ' (Striven ' + c.customerId + ', ' + c.customerHow + ')',
+      '  Contact:   ' + [c.email, c.phone].filter(Boolean).join(', ') + (c.contactId ? '  [contact ' + c.contactId + ']' : ''),
+      '  Bill to:   ' + (c.billTo || '-'),
+      '  Ship to:   ' + (c.shipTo || '-'),
+      '  Order:     ' + c.type + ', Approved, rep ' + (c.rep || '-'),
+      '  Lines:',
+      c.lines.map(function (l) { return '    ' + l; }).join('\n'),
+      '  Pre-tax ' + c.pretax.toFixed(2) + (c.total !== null ? ', Shopify total ' + c.total.toFixed(2) : ''),
+      c.partiesMissing && c.partiesMissing.length ? '  ⚠ Striven did not keep: ' + c.partiesMissing.join(', ') : ''
+    ].filter(Boolean).join('\n');
+  });
+  const lines = blocks.concat(problems.length ? ['Needs attention:'].concat(problems.map(function (p) { return '  ' + p; })) : []);
+  notify_(created.length + ' Shopify order(s) created in Striven' + (problems.length ? ', ' + problems.length + ' need attention' : ''), lines);
 }
 
 

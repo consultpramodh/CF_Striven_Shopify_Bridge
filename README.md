@@ -26,7 +26,7 @@ A small Google Apps Script project bound to a Google Sheet, for Classic Fireplac
 
 ## Feature 2: Order sync
 
-Every 15 minutes, newly paid Shopify orders are added to the **Orders** sheet. Each one is then processed:
+Every hour, newly paid Shopify orders are added to the **Orders** sheet. Each one is then processed:
 
 - **Customer:** found in the Striven customer and location data by **email**, then **phone**, then **address** (street plus postal code).
   - No match: a new Striven customer is created and recorded in **Created Customers**, so the customer's next order matches it.
