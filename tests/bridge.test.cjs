@@ -150,11 +150,20 @@ function strivenApi(method, url, body) {
     st.soTemplateReads = (st.soTemplateReads || 0) + 1;
     const common = { paymentTerm: { id: 4, name: 'Paid in Full' }, salesRep: { id: 12, name: 'Spencer Bambek' }, lineItemsClass: { id: 3, name: 'Online' },
       invoiceFormat: { id: 1, name: 'Standard' }, format: null, arglAccount: { id: 1200, name: 'Accounts Receivable' }, customerNotes: { notesText: 'Ignore me' },
-      lineItems: [{ item: { id: 1 }, inventoryLocation: null, class: null }, { item: { id: 501 }, inventoryLocation: { id: 60, name: '60 - WAREHOUSE (Ajax)' }, class: { id: 3, name: 'Online' } }] };
+      lineItems: [{ item: { id: 1 }, inventoryLocation: null, class: null }, { item: { id: 501 }, inventoryLocation: { id: 60, name: '60 - WAREHOUSE (Ajax)' }, class: { id: 3, name: 'Online' } }],
+      customFields: [{ id: 775, name: 'Is Pre-Inspection needed??', fieldType: { id: 5, name: 'Custom List' }, sourceId: 40, value: st.preInspectionValue === undefined ? '401' : st.preInspectionValue, valueText: 'No', isRequired: true },
+        { id: 831, name: 'Pickup or Delivery or Install?', fieldType: { id: 5, name: 'Custom List' }, sourceId: 41, value: '412', valueText: 'Install', isRequired: true },
+        { id: 900, name: 'Optional note', value: 'x', isRequired: false }] };
     return res(200, Object.assign({}, common, path.endsWith('25232') ? { id: 25232, type: { id: 7, name: 'BBQ Sale' } } : { id: 28153, type: { id: 8, name: 'Fireplace' } }));
+  }
+  if ((m = path.match(/^\/v1\/custom-lists\/(\d+)\/list-items$/)) && method === 'get') {
+    st.listReads = (st.listReads || 0) + 1;
+    return res(200, { totalCount: 3, data: m[1] === '41' ? [{ id: 410, name: 'Pickup', active: true }, { id: 411, name: 'Delivery', active: true }, { id: 412, name: 'Install', active: true }] : [{ id: 400, name: 'Yes', active: true }, { id: 401, name: 'No', active: true }] });
   }
   if (method === 'post' && path === '/v1/sales-orders') {
     if (!body.type) return res(400, { message: 'Type is required' });
+    const cf = body.customFields || [];
+    if (!cf.some(f => f.id === 775 && f.value) || !cf.some(f => f.id === 831 && f.value)) return res(400, { message: 'Custom Field Id 775 (Is Pre-Inspection needed??) is required.' });
     if (typeof body.internalNotes === 'string' || typeof body.customerNotes === 'string') return res(400, { message: 'Please ensure the data type is valid for salesOrder.internalNotes' });
     if (st.failSO) return res(400, 'bad');
     st.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(st.next++) });
@@ -266,7 +275,7 @@ test('TEST mode shows the plan and writes nothing', () => {
   const r = rows('Orders')[0];
   assert.equal(r.Status, 'TESTED');
   assert.equal(r['Customer Match'], 'Existing customer 7001 (matched by email)');
-  assert.equal(r.Message, 'Would create "Online Order ' + r['Shopify Order'] + '" (Approved, not invoiced) with 2 line(s), pre-tax 2050.00; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"');
+  assert.equal(r.Message, 'Would create "Online Order ' + r['Shopify Order'] + '" (Approved, not invoiced) with 2 line(s), pre-tax 2050.00; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"; Is Pre-Inspection needed?? "No", Pickup or Delivery or Install? "Delivery"');
   assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0);
 });
 
@@ -404,7 +413,7 @@ test('Shipping uses the Striven item Id (even with a blank Item Number) and name
   assert.match(rows('Orders')[0].Message, /incl. shipping 75.00 on item 1 "Delivery Charge"/, 'item missing from the report tab is confirmed live');
   ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.equal(rows('Orders')[0].Message, 'Would create "Online Order ' + rows('Orders')[0]['Shopify Order'] + '" (Approved, not invoiced) with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"');
+  assert.equal(rows('Orders')[0].Message, 'Would create "Online Order ' + rows('Orders')[0]['Shopify Order'] + '" (Approved, not invoiced) with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"; Is Pre-Inspection needed?? "No", Pickup or Delivery or Install? "Delivery"');
   live(); setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   assert.deepEqual(striven.salesOrders[0].lineItems[2], { item: { id: 900 }, description: 'Shopify Delivery', qty: 1, price: 75, taxable: true, class: { id: 3 } });
@@ -561,6 +570,25 @@ test('Email on another customer\'s contact → that existing customer is used; n
   assert.equal(r['Customer Match'], 'matched by email (Striven contact)');
   assert.deepEqual(striven.salesOrders[0].customer, { id: 4444 });
   assert.equal(striven.customersCreated.length + striven.contactsCreated.length + striven.associations.length, 0);
+});
+
+test('Required custom fields: copied from the example; Pickup/Delivery follows the Shopify shipping method', () => {
+  live();
+  order({ shippingLines: { nodes: [{ title: 'Local Pickup - Ajax' }] } });
+  order({ name: '#2002' });
+  ctx.syncOrders();
+  const [a, b] = striven.salesOrders.map(so => so.customFields);
+  assert.deepEqual(a, [{ id: 775, value: '401' }, { id: 831, value: '410' }], 'pickup order');
+  assert.deepEqual(b, [{ id: 775, value: '401' }, { id: 831, value: '411' }], 'shipped order → Delivery');
+  assert.equal(striven.listReads, 1, 'choice list read once, then cached');
+});
+
+test('A required custom field with no value on the example stops the order before anything is created', () => {
+  live(); striven.preInspectionValue = '';
+  order({ email: 'cf@example.com', shippingAddress: { address1: '1 Main St', zip: 'A1A 1A1' } });
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /Required custom field "Is Pre-Inspection needed\?\?" \(Id 775\) has no value on example sales order/);
+  assert.equal(striven.customersCreated.length + striven.salesOrders.length, 0);
 });
 
 console.log('TOTAL ' + passed + ' passed');

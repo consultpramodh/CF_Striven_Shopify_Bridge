@@ -73,7 +73,7 @@ function processOrder_(t, r, data) {
   const o = shopify_('query($id: ID!) { order(id: $id) { id name createdAt email phone note cancelledAt ' +
     'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
-    'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } ' +
+    'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } shippingLines(first: 5) { nodes { title } } ' +
     'lineItems(first: 100) { nodes { sku name currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: r['Order ID'] }).order;
   if (!o || o.cancelledAt) return updateRow_(t, r, { 'Status': 'SKIPPED', 'Message': 'Cancelled in Shopify.', 'Updated': new Date() });
 
@@ -118,11 +118,11 @@ function processOrder_(t, r, data) {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
       'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' + (incompleteCreatedCustomers_()[match.id] ? '; would complete its profile: ' + profilePlan_(o) : '')
         : 'Would create new customer "' + customerName_(o) + '" with ' + profilePlan_(o) + (orphanContactId ? ' (linking existing contact ' + orphanContactId + ')' : ''),
-      'Message': 'Would create "Online Order ' + o.name + '" (' + STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] + ', not invoiced) with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeExample_(exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
+      'Message': 'Would create "Online Order ' + o.name + '" (' + STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] + ', not invoiced) with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeOrderFields_(o, exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
     });
   }
 
-  const ex = exampleOrder_(exampleSalesOrderFor_(lines, data)); templateCustomer_(); // fail on missing settings before anything is created
+  const ex = exampleOrder_(exampleSalesOrderFor_(lines, data)); templateCustomer_(); orderCustomFields_(o, ex); // fail on missing settings before anything is created
   updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
   let customerId = match.id, how = match.how, profile = null;
   if (!customerId) {
@@ -515,11 +515,45 @@ function salesOrderPayload_(o, customerId, lines, ex) {
     })
   };
   EXAMPLE_ORDER_FIELDS.forEach(function (f) { if (ex[f]) body[f] = ref_(ex[f]); });
+  const cf = orderCustomFields_(o, ex);
+  if (cf.length) body.customFields = cf.map(function (f) { return { id: f.id, value: f.value }; });
   return body;
 }
 
 /** Striven sales order status IDs, as verified by cf_taskmapping against their names. */
 const STATUS_NAMES_ = { 19: 'Quoted', 22: 'Approved', 25: 'In Progress' };
+
+/**
+ * Required custom fields for this order: the example order's answers, except "Pickup or Delivery or Install?",
+ * which follows the Shopify shipping method (local pickup → Pickup, otherwise Delivery).
+ * Throws before anything is created when a required field has no usable value.
+ */
+function orderCustomFields_(o, ex) {
+  const pickup = ((o.shippingLines && o.shippingLines.nodes) || []).some(function (l) { return /pick\s*-?\s*up/i.test(l.title || ''); });
+  return (ex.customFields || []).map(function (f) {
+    let value = f.value, text = f.valueText;
+    if (/pick\s*-?\s*up|deliver/i.test(f.name) && f.sourceId) {
+      const want = pickup ? /^\s*pick\s*-?\s*up/i : /^\s*deliver/i;
+      const choice = listItems_(f.sourceId).filter(function (i) { return want.test(i.name); })[0];
+      if (choice) { value = String(choice.id); text = choice.name; }
+    }
+    if (value === null || value === undefined || value === '') {
+      throw new Error('Required custom field "' + f.name + '" (Id ' + f.id + ') has no value on example sales order ' + ex.exampleId + '. Fill it in on that order, or choose another example.');
+    }
+    return { id: f.id, name: f.name, value: String(value), text: text || String(value) };
+  });
+}
+
+/** Choices of a Striven custom list (GET /v1/custom-lists/{id}/list-items), cached. */
+function listItems_(listId) {
+  const p = PropertiesService.getScriptProperties(), key = 'CUSTOM_LIST_' + listId;
+  if (p.getProperty(key)) return JSON.parse(p.getProperty(key));
+  const r = striven_('get', '/v1/custom-lists/' + listId + '/list-items') || {};
+  const items = (Array.isArray(r) ? r : (r.data || r.Data || [])).filter(function (i) { return i.active !== false; })
+    .map(function (i) { return { id: Number(i.id || i.Id), name: String(i.name || i.Name || '') }; });
+  p.setProperty(key, JSON.stringify(items));
+  return items;
+}
 
 /** Internal note: Shopify tax, customer contact details and ship-to address (Note object, NotesText). */
 function internalNotes_(o) {
@@ -570,12 +604,17 @@ function salesRep_() {
 function exampleOrderFields_(exampleId) {
   if (!exampleId) throw new Error('Striven needs a sales order type: set CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID.');
   const p = PropertiesService.getScriptProperties();
-  const key = 'SO_EXAMPLE_V2_' + exampleId;
+  const key = 'SO_EXAMPLE_V3_' + exampleId;
   if (p.getProperty(key)) return JSON.parse(p.getProperty(key));
   const so = striven_('get', '/v1/sales-orders/' + exampleId) || {};
   const pickRef = function (v) { const id = Number(v && (v.id || v.Id)); return id ? { id: id, name: String(v.name || v.Name || '') } : null; };
   const ex = { exampleId: exampleId };
   EXAMPLE_ORDER_FIELDS.forEach(function (f) { const r = pickRef(so[f]); if (r) ex[f] = r; });
+  // Required custom fields (e.g. "Is Pre-Inspection needed??", "Pickup or Delivery or Install?") with the example's answers.
+  ex.customFields = (so.customFields || so.CustomFields || []).filter(function (f) { return f && (f.isRequired || f.IsRequired); }).map(function (f) {
+    return { id: Number(f.id || f.Id), name: String(f.name || f.Name || ''), sourceId: Number(f.sourceId || f.SourceId) || 0,
+      fieldType: String((f.fieldType || f.FieldType || {}).name || ''), value: f.value !== undefined ? f.value : f.Value, valueText: String(f.valueText || f.ValueText || '') };
+  });
   const productLine = (so.lineItems || []).filter(function (l) { return l && l.inventoryLocation && pickRef(l.inventoryLocation); })[0] || (so.lineItems || [])[0] || {};
   ex.lineInventoryLocation = pickRef(productLine.inventoryLocation);
   ex.lineClass = pickRef(productLine['class']);
@@ -583,6 +622,11 @@ function exampleOrderFields_(exampleId) {
   p.setProperty(key, JSON.stringify(ex));
   log_('Standard fields from sales order ' + exampleId + ': ' + describeExample_(ex));
   return ex;
+}
+
+function describeOrderFields_(o, ex) {
+  const cf = orderCustomFields_(o, ex).map(function (f) { return f.name + ' "' + f.text + '"'; });
+  return describeExample_(ex) + (cf.length ? '; ' + cf.join(', ') : '');
 }
 
 function describeExample_(ex) {
