@@ -45,7 +45,7 @@ const CONFIG = {
   ORDER_MODE: 'TEST',                // TEST = show what would happen, write nothing. LIVE = create in Striven.
   ORDER_START_DATE: '',              // ISO date; orders created before this are ignored (set at switch-over)
   ORDERS_PER_RUN: 10,
-  SALES_ORDER_STATUS_ID: 19,         // Striven status for new sales orders (19 = Quoted)
+  SALES_ORDER_STATUS_ID: 22,         // Striven status for new sales orders: 22 = Approved (19 = Quoted, 25 = In Progress). Never invoiced.
   // Sales order type follows what is ordered: the ItemCategory of the highest-value line is matched
   // against these prefixes, and the order copies the type of that example sales order (Id from its URL).
   SALES_ORDER_TYPE_BY_CATEGORY: [

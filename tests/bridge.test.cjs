@@ -216,7 +216,7 @@ test('TEST mode shows the plan and writes nothing', () => {
   const r = rows('Orders')[0];
   assert.equal(r.Status, 'TESTED');
   assert.equal(r['Customer Match'], 'Existing customer 7001 (matched by email)');
-  assert.equal(r.Message, 'Would create "Online Order ' + r['Shopify Order'] + '" with 2 line(s), pre-tax 2050.00; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"');
+  assert.equal(r.Message, 'Would create "Online Order ' + r['Shopify Order'] + '" (Approved, not invoiced) with 2 line(s), pre-tax 2050.00; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"');
   assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0);
 });
 
@@ -233,7 +233,7 @@ test('LIVE: existing customer → sales order, Shopify tagged', () => {
   assert.equal(r.Status, 'DONE'); assert.equal(r['Striven SO'], '30001'); assert.equal(r['Striven Customer'], 7001);
   const so = striven.salesOrders[0];
   assert.deepEqual(so.customer, { id: 7001 }); assert.match(so.customerPONumber, /^#\d+$/); assert.equal(so.orderName, 'Online Order ' + so.customerPONumber);
-  assert.deepEqual(so.status, { id: 19 }); assert.equal(so.internalNotes, undefined);
+  assert.deepEqual(so.status, { id: 22 }); assert.equal(so.invoiceStatus, undefined); assert.equal(so.internalNotes, undefined);
   assert.deepEqual(so.type, { id: 8 }, 'fireplace (Hearth) is the highest-value line → Hearth example 28153');
   assert.match(r.Message, /^Type "Fireplace", 2 line/);
   assert.deepEqual([so.paymentTerm, so.salesRep, so.lineItemsClass, so.invoiceFormat, so.arglAccount], [{ id: 4 }, { id: 12 }, { id: 3 }, { id: 1 }, { id: 1200 }]);
@@ -341,7 +341,7 @@ test('Shipping uses the Striven item Id (even with a blank Item Number) and name
   assert.match(rows('Orders')[0].Message, /incl. shipping 75.00 on item 1 "Delivery Charge"/, 'item missing from the report tab is confirmed live');
   ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.equal(rows('Orders')[0].Message, 'Would create "Online Order ' + rows('Orders')[0]['Shopify Order'] + '" with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"');
+  assert.equal(rows('Orders')[0].Message, 'Would create "Online Order ' + rows('Orders')[0]['Shopify Order'] + '" (Approved, not invoiced) with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"');
   live(); setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   assert.deepEqual(striven.salesOrders[0].lineItems[2], { item: { id: 900 }, description: 'Shopify Delivery', qty: 1, price: 75, taxable: true, class: { id: 3 } });

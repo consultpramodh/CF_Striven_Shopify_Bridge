@@ -110,7 +110,7 @@ function processOrder_(t, r, data) {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
       'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' + (incompleteCreatedCustomers_()[match.id] ? '; would complete its profile: ' + profilePlan_(o) : '')
         : 'Would create new customer "' + customerName_(o) + '" with ' + profilePlan_(o),
-      'Message': 'Would create "Online Order ' + o.name + '" with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeExample_(exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
+      'Message': 'Would create "Online Order ' + o.name + '" (' + STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] + ', not invoiced) with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeExample_(exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
     });
   }
 
@@ -401,6 +401,9 @@ function salesOrderPayload_(o, customerId, lines, ex) {
   EXAMPLE_ORDER_FIELDS.forEach(function (f) { if (ex[f]) body[f] = ref_(ex[f]); });
   return body;
 }
+
+/** Striven sales order status IDs, as verified by cf_taskmapping against their names. */
+const STATUS_NAMES_ = { 19: 'Quoted', 22: 'Approved', 25: 'In Progress' };
 
 const EXAMPLE_ORDER_FIELDS = ['type', 'paymentTerm', 'salesRep', 'lineItemsClass', 'invoiceFormat', 'format', 'arglAccount'];
 
