@@ -44,7 +44,7 @@ function reset() {
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null,
     contacts: {}, locations: {}, contactsCreated: [], locationsCreated: [], customerUpdates: [], customerRecords: {}, failLocation: false };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
-  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 25232; ctx.CONFIG.SALES_REP_EMAIL = ''; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 25232; ctx.CONFIG.SALES_REP_EMAIL = ''; ctx.CONFIG.PHONE_TYPE_ID = 0; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
 
@@ -471,6 +471,14 @@ test('Phone type is Mobile, found by name; falls back to phones on the template 
   ctx.syncOrders();
   assert.deepEqual(striven.customersCreated[0].phones[0].phoneType, { id: 4 });
   assert.deepEqual(striven.contactsCreated[0].phones[0].phoneType, { id: 4 });
+});
+
+test('Configured phone type id (1 = Mobile) is used without any lookup', () => {
+  live(); ctx.CONFIG.PHONE_TYPE_ID = 1; striven.noPhoneTypes = true;
+  order({ email: 'one@example.com', phone: '4165551111', shippingAddress: { address1: '8 Fir Rd', zip: 'K3K 3K3' } });
+  ctx.syncOrders();
+  assert.deepEqual(striven.customersCreated[0].phones[0], { phoneType: { id: 1 }, number: '(416) 555-1111', isPreferred: true, active: true });
+  assert.deepEqual(striven.contactsCreated[0].phones[0].phoneType, { id: 1 });
 });
 
 console.log('TOTAL ' + passed + ' passed');
