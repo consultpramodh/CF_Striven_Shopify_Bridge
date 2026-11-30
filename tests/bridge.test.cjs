@@ -77,7 +77,8 @@ function shopifyApi({ query, variables: v }) {
 function strivenApi(method, url, body) {
   if (url.startsWith('https://report.')) { const i = Number(url.match(/pageindex=(\d+)/)[1]); return res(200, striven.reportPages[i]); }
   if (method === 'get' && /\/v1\/items\/\d+$/.test(url)) { const id = Number(url.split('/').pop()); return id === 1 ? res(200, { id: 1, name: 'Delivery Charge' }) : res(404, 'not found'); }
-  if (method === 'get' && /\/v1\/customers\/61836$/.test(url)) { striven.templateReads = (striven.templateReads || 0) + 1; return res(200, { id: 61836, status: { id: 2, name: 'Active' }, phones: [{ id: 5, phoneType: { id: 4, name: 'Mobile' }, number: '(519) 555-0100' }] }); }
+  if (method === 'get' && /\/v1\/customers\/61836$/.test(url)) { striven.templateReads = (striven.templateReads || 0) + 1; return res(200, { id: 61836, status: { id: 2, name: 'Active' }, phones: [{ id: 5, phoneType: { id: 3, name: 'Work' }, number: '(519) 555-0100' }] }); }
+  if (method === 'get' && url.endsWith('/v1/phone-types')) return striven.noPhoneTypes ? res(404, '') : res(200, [{ id: 3, name: 'Work' }, { id: 4, name: 'Mobile' }, { id: 5, name: 'Home' }]);
   if (method === 'get' && url.endsWith('/v1/employees')) { striven.employeeReads = (striven.employeeReads || 0) + 1; return res(200, [{ id: 31, name: 'Spencer Bambek', email: 'spencer@example.com' }, { id: 42, name: 'Owner Person', email: 'Owner@Example.com' }]); }
   let m2;
   if ((m2 = url.match(/\/v1\/customers\/(\d+)\/contacts$/)) && method === 'get') return res(200, (striven.contacts[m2[1]] || []));
@@ -92,6 +93,7 @@ function strivenApi(method, url, body) {
     const loc = Object.assign({ id: 9000 + Object.values(striven.locations).flat().length }, body); list.push(loc); striven.locationsCreated.push(loc);
     return res(200, { id: loc.id });
   }
+  if ((m2 = url.match(/\/v1\/contacts\/(\d+)$/)) && method === 'get') return res(200, (striven.contactRecords || {})[m2[1]] || { id: Number(m2[1]) });
   if (url.endsWith('/v1/contacts') && method === 'post') {
     const id = 5000 + striven.contactsCreated.length; striven.contactsCreated.push(body);
     const cid = body.customerAssociations[0].customer.id; (striven.contacts[cid] = striven.contacts[cid] || []).push({ id, firstName: body.firstName, emails: body.emails });
@@ -459,6 +461,16 @@ test('A location Striven already made from the primary address is reused, not du
   assert.equal(rows('Orders')[0].Status, 'DONE');
   assert.equal(striven.locationsCreated.length, 0);
   assert.deepEqual(striven.salesOrders[0].shipToLocation, { id: 7777 });
+});
+
+test('Phone type is Mobile, found by name; falls back to phones on the template contact', () => {
+  live(); striven.noPhoneTypes = true;
+  striven.contacts[61836] = [{ id: 700 }];
+  striven.contactRecords = { 700: { id: 700, phones: [{ phoneType: { id: 4, name: 'Mobile' } }] } };
+  order({ email: 'mob@example.com', phone: '4165550000', shippingAddress: { address1: '3 Pine Rd', zip: 'K2K 2K2' } });
+  ctx.syncOrders();
+  assert.deepEqual(striven.customersCreated[0].phones[0].phoneType, { id: 4 });
+  assert.deepEqual(striven.contactsCreated[0].phones[0].phoneType, { id: 4 });
 });
 
 console.log('TOTAL ' + passed + ' passed');

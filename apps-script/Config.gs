@@ -54,7 +54,9 @@ const CONFIG = {
   ],
   DEFAULT_EXAMPLE_SALES_ORDER_ID: 25232, // used when no line's category matches
   SALES_REP_EMAIL: '',               // Striven employee (by email) set as sales rep on every web order; blank = the example order's rep
-  TEMPLATE_CUSTOMER_ID: 61836,       // web customer staff created; new customers copy its status and phone type
+  TEMPLATE_CUSTOMER_ID: 61836,       // web customer staff created; new customers copy its status
+  PHONE_TYPE_NAME: 'Mobile',         // Striven phone type used for phones on new customers and contacts
+  PHONE_TYPE_ID: 0,                  // set only if the name lookup can't find it (0 = look up PHONE_TYPE_NAME)
   SHIPPING_ITEM_ID: 1,               // Striven item (Id from its Striven page URL .../items/<Id>) used for Shopify shipping; 0 = none
   TAG_SHOPIFY_ORDERS: true           // add "striven-so-<number>" to the Shopify order (needs write_orders)
 };

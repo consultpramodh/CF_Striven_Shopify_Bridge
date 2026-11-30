@@ -237,19 +237,42 @@ function createCustomer_(o, data) {
 }
 
 
-/** Status and phone type copied from the template customer (read once, then cached). */
+/** Status from the template customer and the phone type named CONFIG.PHONE_TYPE_NAME (read once, then cached). */
 function templateCustomer_() {
   const p = PropertiesService.getScriptProperties();
-  const key = 'CUSTOMER_TEMPLATE_V2_' + CONFIG.TEMPLATE_CUSTOMER_ID;
+  const key = 'CUSTOMER_TEMPLATE_V3_' + CONFIG.TEMPLATE_CUSTOMER_ID + '_' + CONFIG.PHONE_TYPE_NAME + '_' + CONFIG.PHONE_TYPE_ID;
   if (p.getProperty(key)) return JSON.parse(p.getProperty(key));
   const c = striven_('get', '/v1/customers/' + CONFIG.TEMPLATE_CUSTOMER_ID) || {};
-  const phone = (c.phones || []).filter(function (x) { return x && x.phoneType && x.phoneType.id; })[0];
-  const tpl = { statusId: Number(c.status && c.status.id), statusName: String(c.status && c.status.name || ''),
-    phoneTypeId: phone ? Number(phone.phoneType.id) : 0, phoneTypeName: phone ? String(phone.phoneType.name || '') : '' };
+  const tpl = { statusId: Number(c.status && c.status.id), statusName: String(c.status && c.status.name || ''), phoneTypeId: CONFIG.PHONE_TYPE_ID, phoneTypeName: CONFIG.PHONE_TYPE_NAME };
   if (!tpl.statusId) throw new Error('Template customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + ' has no status; set CONFIG.TEMPLATE_CUSTOMER_ID to a normal customer.');
+  if (!tpl.phoneTypeId) tpl.phoneTypeId = findPhoneType_(c, CONFIG.PHONE_TYPE_NAME);
+  if (!tpl.phoneTypeId) throw new Error('Phone type "' + CONFIG.PHONE_TYPE_NAME + '" not found in Striven; set CONFIG.PHONE_TYPE_ID.');
   p.setProperty(key, JSON.stringify(tpl));
-  log_('New customers copy from customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + ': status "' + tpl.statusName + '", phone type "' + (tpl.phoneTypeName || 'none') + '".');
+  log_('New customers: status "' + tpl.statusName + '" (from customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + '), phone type "' + tpl.phoneTypeName + '" (id ' + tpl.phoneTypeId + ').');
   return tpl;
+}
+
+/** Finds a phone type id by name: Striven's phone-type list if available, else phones seen on the template customer and its contacts. */
+function findPhoneType_(customer, name) {
+  const want = String(name).trim().toLowerCase();
+  const match = function (list) {
+    const hit = [].concat(list || []).map(function (x) { return x && (x.phoneType || x); }).filter(function (t) { return t && String(t.name || t.Name || '').trim().toLowerCase() === want; })[0];
+    return hit ? Number(hit.id || hit.Id) : 0;
+  };
+  try {
+    const types = striven_('get', '/v1/phone-types');
+    const id = match(Array.isArray(types) ? types : types && (types.data || types.Data));
+    if (id) return id;
+  } catch (e) { /* not available on this account: fall back to phones on records */ }
+  let id = match(customer.phones);
+  if (id) return id;
+  const raw = striven_('get', '/v1/customers/' + customer.id + '/contacts');
+  const contacts = Array.isArray(raw) ? raw : (raw && (raw.data || raw.Data)) || [];
+  for (let i = 0; i < contacts.length && !id; i++) {
+    const cid = contacts[i].id || contacts[i].Id;
+    id = match(contacts[i].phones) || (cid ? match((striven_('get', '/v1/contacts/' + cid) || {}).phones) : 0);
+  }
+  return id;
 }
 
 /** Striven phone entry, e.g. "(416) 545-7025", using the template's phone type. */
