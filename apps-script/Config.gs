@@ -46,8 +46,13 @@ const CONFIG = {
   ORDER_START_DATE: '',              // ISO date; orders created before this are ignored (set at switch-over)
   ORDERS_PER_RUN: 10,
   SALES_ORDER_STATUS_ID: 19,         // Striven status for new sales orders (19 = Quoted)
-  SALES_ORDER_TYPE_ID: 0,            // Striven sales order type Id (0 = copy from the template sales order)
-  TEMPLATE_SALES_ORDER_ID: 0,        // an existing normal sales order (Id from its Striven URL) whose type new orders copy
+  // Sales order type follows what is ordered: the ItemCategory of the highest-value line is matched
+  // against these prefixes, and the order copies the type of that example sales order (Id from its URL).
+  SALES_ORDER_TYPE_BY_CATEGORY: [
+    { categoryStartsWith: 'Hearth', exampleSalesOrderId: 28153 },
+    { categoryStartsWith: 'BBQ', exampleSalesOrderId: 11451 }
+  ],
+  DEFAULT_EXAMPLE_SALES_ORDER_ID: 11451, // used when no line's category matches
   NEW_CUSTOMER_STATUS_ID: 0,         // Striven status for customers created from Shopify (0 = copy from the template customer)
   TEMPLATE_CUSTOMER_ID: 1,           // existing customer whose status new customers copy
   SHIPPING_ITEM_ID: 1,               // Striven item (Id from its Striven page URL .../items/<Id>) used for Shopify shipping; 0 = none
@@ -171,7 +176,7 @@ function strivenItems_() {
   return readStriven_(CONFIG.STRIVEN_ITEMS_TAB).map(function (r) {
     return {
       id: Number(pick_(r, ['Id', 'ItemId', 'ItemID', 'Item ID'])), number: String(pick_(r, ['ItemNumber', 'Item Number'])),
-      name: String(pick_(r, ['ItemName', 'Item Name', 'Name'])),
+      name: String(pick_(r, ['ItemName', 'Item Name', 'Name'])), category: String(pick_(r, ['ItemCategory', 'Item Category', 'Category'])).trim(),
       price: money_(pick_(r, ['Price', 'ItemPrice', 'Item Price'])), map: money_(pick_(r, ['MAPPricing', 'MAP Pricing', 'MAPPrice', 'MAP Price'])),
       manufacturer: String(pick_(r, ['Manufacturer', 'ManufacturerName', 'Manufacturer Name'])).trim(),
       sku: String(pick_(r, ['ItemsSKU', 'ItemSKU', 'Item SKU', 'SKU'])).trim(), upc: String(pick_(r, ['ItemsUPC', 'ItemUPC', 'Item UPC', 'UPC'])).trim(),

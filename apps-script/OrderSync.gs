@@ -83,7 +83,7 @@ function processOrder_(t, r, data) {
     if (!l.currentQuantity) return;
     const ids = data.itemsBySku[sku_(l.sku)] || [];
     if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items)' : ' (not in Striven)')); return; }
-    lines.push({ itemId: ids[0], description: l.name, qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable });
+    lines.push({ itemId: ids[0], category: (data.itemsById[ids[0]] || {}).category || '', description: l.name, qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable });
   });
   const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
   let shippingNote = '';
@@ -108,11 +108,11 @@ function processOrder_(t, r, data) {
     return updateRow_(t, r, {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
       'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' : 'Would create new customer: ' + customerName_(o),
-      'Message': 'Would create SO with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote, 'Updated': new Date()
+      'Message': 'Would create SO type "' + salesOrderType_(exampleSalesOrderFor_(lines, data)).name + '" with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote, 'Updated': new Date()
     });
   }
 
-  salesOrderTypeId_(); newCustomerStatusId_(); // fail on missing settings before anything is created
+  const type = salesOrderType_(exampleSalesOrderFor_(lines, data)); newCustomerStatusId_(); // fail on missing settings before anything is created
   updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
   let customerId = match.id, how = match.how;
   if (!customerId) {
@@ -120,10 +120,10 @@ function processOrder_(t, r, data) {
     how = 'new customer created';
   }
   updateRow_(t, r, { 'Striven Customer': customerId, 'Customer Match': how });
-  const so = striven_('post', '/v1/sales-orders', salesOrderPayload_(o, customerId, lines));
+  const so = striven_('post', '/v1/sales-orders', salesOrderPayload_(o, customerId, lines, type));
   const soNumber = so && (so.orderNumber || so.OrderNumber || so.id || so.Id);
   if (!soNumber) throw new Error('Striven did not return a sales order number. Check Striven before retrying.');
-  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
+  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'Type "' + type.name + '", ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
   if (CONFIG.TAG_SHOPIFY_ORDERS) {
     try { shopify_('mutation($id: ID!, $t: [String!]!) { tagsAdd(id: $id, tags: $t) { userErrors { message } } }', { id: o.id, t: ['striven-so-' + soNumber] }); }
     catch (e) { log_('Could not tag ' + o.name + ' (needs write_orders scope): ' + e.message); }
@@ -255,11 +255,11 @@ function customerPayload_(o) {
   };
 }
 
-function salesOrderPayload_(o, customerId, lines) {
+function salesOrderPayload_(o, customerId, lines, type) {
   return {
-    orderName: 'Shopify ' + o.name,
+    orderName: 'Online Order ' + o.name,
     customer: { id: customerId },
-    type: { id: salesOrderTypeId_() },
+    type: { id: type.id },
     status: { id: CONFIG.SALES_ORDER_STATUS_ID },
     orderDate: o.createdAt,
     customerPONumber: o.name,
@@ -269,20 +269,26 @@ function salesOrderPayload_(o, customerId, lines) {
   };
 }
 
-/** Striven requires a sales order type: the configured one, or the template sales order's (read once, then cached). */
-function salesOrderTypeId_() {
-  if (CONFIG.SALES_ORDER_TYPE_ID) return CONFIG.SALES_ORDER_TYPE_ID;
-  if (!CONFIG.TEMPLATE_SALES_ORDER_ID) throw new Error('Striven needs a sales order type: set CONFIG.TEMPLATE_SALES_ORDER_ID to an existing normal sales order (Id from its Striven URL).');
+/** Example sales order whose type this order copies: by the ItemCategory of the highest-value line. */
+function exampleSalesOrderFor_(lines, data) {
+  const top = lines.filter(function (l) { return l.category; }).sort(function (x, y) { return y.qty * y.price - x.qty * x.price; })[0];
+  const rule = top && CONFIG.SALES_ORDER_TYPE_BY_CATEGORY.filter(function (r) { return top.category.toLowerCase().indexOf(r.categoryStartsWith.toLowerCase()) === 0; })[0];
+  return rule ? rule.exampleSalesOrderId : CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID;
+}
+
+/** Striven requires a sales order type: copied from the example sales order (read once, then cached). */
+function salesOrderType_(exampleId) {
+  if (!exampleId) throw new Error('Striven needs a sales order type: set CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID.');
   const p = PropertiesService.getScriptProperties();
-  const key = 'SO_TYPE_FROM_' + CONFIG.TEMPLATE_SALES_ORDER_ID;
-  if (p.getProperty(key)) return Number(p.getProperty(key));
-  const so = striven_('get', '/v1/sales-orders/' + CONFIG.TEMPLATE_SALES_ORDER_ID);
+  const key = 'SO_TYPE_FROM_' + exampleId;
+  if (p.getProperty(key)) return JSON.parse(p.getProperty(key));
+  const so = striven_('get', '/v1/sales-orders/' + exampleId);
   const t = so && (so.type || so.Type);
-  const id = Number(t && (t.id || t.Id));
-  if (!id) throw new Error('Template sales order ' + CONFIG.TEMPLATE_SALES_ORDER_ID + ' has no type; set CONFIG.SALES_ORDER_TYPE_ID.');
-  p.setProperty(key, String(id));
-  log_('New sales orders will use type ' + id + ' "' + (t.name || t.Name || '') + '" (copied from sales order ' + CONFIG.TEMPLATE_SALES_ORDER_ID + ').');
-  return id;
+  const type = { id: Number(t && (t.id || t.Id)), name: String(t && (t.name || t.Name) || '') };
+  if (!type.id) throw new Error('Example sales order ' + exampleId + ' has no type.');
+  p.setProperty(key, JSON.stringify(type));
+  log_('Sales order type ' + type.id + ' "' + type.name + '" (copied from sales order ' + exampleId + ').');
+  return type;
 }
 
 /** Read-only: shows the field names Striven uses on an existing customer and sales order. */

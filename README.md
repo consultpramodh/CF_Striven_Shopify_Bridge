@@ -31,7 +31,7 @@ Every 15 minutes, newly paid Shopify orders are added to the **Orders** sheet. E
 - **Customer:** found in the Striven customer and location data by **email**, then **phone**, then **address** (street plus postal code).
   - No match: a new Striven customer is created and recorded in **Created Customers**, so the customer's next order matches it.
   - Several matches: the order is marked **NEEDS ATTENTION** and you're emailed. Type the right Striven Customer ID in the sheet and set the Status back to `NEW`.
-- **Sales order:** each line is matched to a Striven item by SKU and a sales order is created. The Shopify order is then tagged `striven-so-<number>`.
+- **Sales order:** named "Online Order #<number>", with each line matched to a Striven item by SKU. The order type follows the highest-value line's ItemCategory (Hearth uses example SO 28153, BBQ uses example SO 11451). The Shopify order is then tagged `striven-so-<number>`.
 
 `CONFIG.ORDER_MODE = 'TEST'` (the default) writes nothing. Instead, the sheet shows what *would* happen for each order.
 

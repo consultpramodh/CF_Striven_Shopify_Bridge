@@ -29,9 +29,9 @@ let props, shop, striven, pages, calls, mails, triggers, tokenRequests, shopToke
 function reset() {
   book = {};
   strivenBook = {
-    Striven_Items: new Sheet('Striven_Items', [['ItemNumber', 'Id', 'ItemName', 'Price', 'MAPPricing', 'Manufacturer', 'ManufacturePart', 'ItemsUPC'],
-      ['FP-100', 501, 'Fireplace', 2000, 2199, 'Napoleon', 'NZ-100', '0123'], ['LOG-1', 502, 'Logs', 50, 0, 'Napoleon', '', ''],
-      ['DUP', 601, 'D1', 1, 0, '', '', ''], ['DUP', 602, 'D2', 1, 0, '', '', ''], ['', 900, ' Shopify Delivery', 0, 0, '', '', ''], ['TFB-7', 503, 'Grill', 900, 0, 'Traeger', 'TFB07', '']]),
+    Striven_Items: new Sheet('Striven_Items', [['ItemNumber', 'Id', 'ItemName', 'ItemCategory', 'Price', 'MAPPricing', 'Manufacturer', 'ManufacturePart', 'ItemsUPC'],
+      ['FP-100', 501, 'Fireplace', 'Hearth - Gas Fireplaces', 2000, 2199, 'Napoleon', 'NZ-100', '0123'], ['LOG-1', 502, 'Logs', 'BBQ - Accessories', 50, 0, 'Napoleon', '', ''],
+      ['DUP', 601, 'D1', '', 1, 0, '', '', ''], ['DUP', 602, 'D2', '', 1, 0, '', '', ''], ['', 900, ' Shopify Delivery', '', 0, 0, '', '', ''], ['TFB-7', 503, 'Grill', 'BBQ - Pellet', 900, 0, 'Traeger', 'TFB07', '']]),
     Striven_Customers: new Sheet('Striven_Customers', [['CustomerId', 'Number', 'Name', 'PrimaryPhone', 'CreatedOn', 'AddressFullAddress', 'PrimaryContactFullName', 'PrimaryContactPrimaryEmail'],
       [7001, '7001', 'Ann Smith', '416-555-0100', '', '1 King St, Toronto, ON M5H 1A1, CANADA', 'Ann Smith', 'ann@example.com'],
       [7002, '7002', 'Twin A', '', '', '', '', 'twin@example.com'], [7003, '7003', 'Twin B', '', '', '', '', 'twin@example.com'],
@@ -43,7 +43,7 @@ function reset() {
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
-  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.TEMPLATE_SALES_ORDER_ID = 555; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 11451; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
 
@@ -79,7 +79,10 @@ function strivenApi(method, url, body) {
   if (method === 'get' && /\/v1\/customers\/1$/.test(url)) { striven.templateReads = (striven.templateReads || 0) + 1; return res(200, { id: 1, name: 'Template', status: { id: 3, name: 'Active' } }); }
   if (method === 'post' && url.endsWith('/v1/customers') && !body.status) return res(400, { message: 'Customer Status is required' });
   if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
-  if (method === 'get' && /\/v1\/sales-orders\/555$/.test(url)) { striven.soTemplateReads = (striven.soTemplateReads || 0) + 1; return res(200, { id: 555, type: { id: 7, name: 'Retail' } }); }
+  if (method === 'get' && /\/v1\/sales-orders\/(11451|28153)$/.test(url)) {
+    striven.soTemplateReads = (striven.soTemplateReads || 0) + 1;
+    return res(200, url.endsWith('11451') ? { id: 11451, type: { id: 7, name: 'BBQ Sale' } } : { id: 28153, type: { id: 8, name: 'Hearth Sale' } });
+  }
   if (method === 'post' && url.endsWith('/v1/sales-orders') && (!body.type || typeof body.internalNotes === 'string')) return res(400, { message: 'Type is required' });
   if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(striven.next++) }); }
   throw Error('unmocked Striven ' + method + ' ' + url);
@@ -112,7 +115,7 @@ test('Reads price from JSON-LD, meta tags, and a custom pattern', () => {
 });
 
 test('Variance follows the existing rules: MAP first, raise only, skip sale/duplicates/zero', () => {
-  strivenBook.Striven_Items.data.push(['BASE-1', 504, 'No MAP', 300, '', 'Napoleon', '', ''], ['ZERO-1', 505, 'Zero MAP', 300, 0, '', '', ''], ['TR-7', 506, 'Smoker', 900, '', '', '', '']);
+  strivenBook.Striven_Items.data.push(['BASE-1', 504, 'No MAP', '', 300, '', 'Napoleon', '', ''], ['ZERO-1', 505, 'Zero MAP', '', 300, 0, '', '', ''], ['TR-7', 506, 'Smoker', '', 900, '', '', '', '']);
   shop.variants = [
     variant(1, 'FP-100', 1999),       // MAP 2199 → raise
     variant(2, 'LOG-1', 50),          // MAP 0 → target 0 → skipped
@@ -187,7 +190,7 @@ test('TEST mode shows the plan and writes nothing', () => {
   const r = rows('Orders')[0];
   assert.equal(r.Status, 'TESTED');
   assert.equal(r['Customer Match'], 'Existing customer 7001 (matched by email)');
-  assert.equal(r.Message, 'Would create SO with 2 line(s), pre-tax 2050.00');
+  assert.equal(r.Message, 'Would create SO type "Hearth Sale" with 2 line(s), pre-tax 2050.00');
   assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0);
 });
 
@@ -203,9 +206,10 @@ test('LIVE: existing customer → sales order, Shopify tagged', () => {
   const r = rows('Orders')[0];
   assert.equal(r.Status, 'DONE'); assert.equal(r['Striven SO'], '30001'); assert.equal(r['Striven Customer'], 7001);
   const so = striven.salesOrders[0];
-  assert.deepEqual(so.customer, { id: 7001 }); assert.match(so.customerPONumber, /^#\d+$/); assert.equal(so.orderName, 'Shopify ' + so.customerPONumber);
-  assert.deepEqual(so.status, { id: 19 }); assert.deepEqual(so.type, { id: 7 }); assert.equal(so.internalNotes, undefined);
-  assert.equal(striven.soTemplateReads, 1);
+  assert.deepEqual(so.customer, { id: 7001 }); assert.match(so.customerPONumber, /^#\d+$/); assert.equal(so.orderName, 'Online Order ' + so.customerPONumber);
+  assert.deepEqual(so.status, { id: 19 }); assert.equal(so.internalNotes, undefined);
+  assert.deepEqual(so.type, { id: 8 }, 'fireplace (Hearth) is the highest-value line → Hearth example 28153');
+  assert.match(r.Message, /^Type "Hearth Sale", 2 line/);
   assert.deepEqual(so.lineItems.map(l => [l.item.id, l.qty, l.price, l.taxable]), [[501, 1, 2000, true], [502, 1, 50, true]]);
   assert.deepEqual(shop.tags, ['striven-so-30001']);
   ctx.syncOrders();
@@ -266,7 +270,7 @@ test('Shipping uses the Striven item Id (even with a blank Item Number) and name
   assert.match(rows('Orders')[0].Message, /incl. shipping 75.00 on item 1 "Delivery Charge"/, 'item missing from the report tab is confirmed live');
   ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.equal(rows('Orders')[0].Message, 'Would create SO with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"');
+  assert.equal(rows('Orders')[0].Message, 'Would create SO type "Hearth Sale" with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"');
   live(); setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   assert.deepEqual(striven.salesOrders[0].lineItems[2], { item: { id: 900 }, description: 'Shipping', qty: 1, price: 75, taxable: true });
@@ -340,10 +344,22 @@ test('Wrong Striven secret is reported clearly; expired Shopify token falls back
   assert.match(ctx.selfTest()[1], /❌ Shopify connection: Shopify rejected the access token \(401\)/);
 });
 
-test('Without a sales order type the order stops with a clear message and no SO', () => {
-  live(); ctx.CONFIG.TEMPLATE_SALES_ORDER_ID = 0; order({ email: 'brand-new@example.com', shippingAddress: { address1: '7 New Rd', zip: 'N0N 0N0' } });
+test('BBQ-only orders use the BBQ example type; types are read once and cached', () => {
+  live();
+  order({ lineItems: { nodes: [{ sku: 'LOG-1', name: 'Logs', currentQuantity: 2, taxable: true, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '50' } } }] } });
+  order({ lineItems: { nodes: [{ sku: 'TFB-7', name: 'Grill', currentQuantity: 1, taxable: true, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '900' } } }] } });
   ctx.syncOrders();
-  assert.match(rows('Orders')[0].Message, /set CONFIG.TEMPLATE_SALES_ORDER_ID/);
+  assert.deepEqual(striven.salesOrders.map(s => s.type.id), [7, 7]);
+  assert.equal(striven.soTemplateReads, 1);
+});
+
+test('Without a usable example order the order stops before anything is created', () => {
+  live(); ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 0; order({ email: 'brand-new@example.com', shippingAddress: { address1: '7 New Rd', zip: 'N0N 0N0' },
+    lineItems: { nodes: [{ sku: 'DUP2', name: 'x', currentQuantity: 0 }, { sku: 'TR-X', name: 'y', currentQuantity: 0 }] } });
+  strivenBook.Striven_Items.data.push(['NOCAT', 777, 'No category', '', 5, '', '', '', '']);
+  shop.orders[Object.keys(shop.orders).pop()].lineItems.nodes = [{ sku: 'NOCAT', name: 'z', currentQuantity: 1, taxable: true, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '5' } } }];
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /set CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID/);
   assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0, 'no customer created either');
 });
 
