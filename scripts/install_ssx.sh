@@ -35,7 +35,8 @@ trap 'rm -rf "$WORK"' EXIT
 
 pull_into() { # $1 = directory
   mkdir -p "$1"
-  printf '{"scriptId":"%s","rootDir":"%s"}' "$SCRIPT_ID" "$1" > "$1/.clasp.json"
+  # No rootDir: clasp uses the folder holding .clasp.json (avoids Git Bash vs Windows path mix-ups).
+  printf '{"scriptId":"%s"}' "$SCRIPT_ID" > "$1/.clasp.json"
   (cd "$1" && "$CLASP" pull >/dev/null) || die "clasp pull failed (are you logged in with an account that can edit the script?)"
 }
 
@@ -58,8 +59,8 @@ command -v node >/dev/null || die "node is required (it is installed with clasp)
 
 echo "4/5 Preparing changes ..."
 cp -R "$WORK/live" "$WORK/next"
-# .clasp.json carries rootDir; point it at the prepared copy, or clasp would push the pulled files.
-printf '{"scriptId":"%s","rootDir":"%s"}' "$SCRIPT_ID" "$WORK/next" > "$WORK/next/.clasp.json"
+# Fresh .clasp.json so clasp pushes from this prepared copy.
+printf '{"scriptId":"%s"}' "$SCRIPT_ID" > "$WORK/next/.clasp.json"
 changes=0
 node "$REPO/scripts/patch_menu.cjs" "$MENU" "$WORK/next/02. Menu.$EXT" || die "could not patch the live menu safely; nothing was pushed"
 for f in "$REPO"/sync_engine/*.gs; do
