@@ -171,7 +171,8 @@ function strivenItemsBySku_() {
       name: String(pick_(r, ['ItemName', 'Item Name', 'Name'])),
       price: money_(pick_(r, ['Price', 'ItemPrice', 'Item Price'])), map: money_(pick_(r, ['MAPPricing', 'MAP Pricing', 'MAPPrice', 'MAP Price'])),
       manufacturer: String(pick_(r, ['Manufacturer', 'ManufacturerName', 'Manufacturer Name'])).trim(),
-      sku: String(pick_(r, ['ItemsSKU', 'ItemSKU', 'Item SKU', 'SKU'])).trim(), upc: String(pick_(r, ['ItemsUPC', 'ItemUPC', 'Item UPC', 'UPC'])).trim()
+      sku: String(pick_(r, ['ItemsSKU', 'ItemSKU', 'Item SKU', 'SKU'])).trim(), upc: String(pick_(r, ['ItemsUPC', 'ItemUPC', 'Item UPC', 'UPC'])).trim(),
+      mpn: String(pick_(r, ['ManufacturePart', 'ManufacturerPart', 'Manufacturer Part', 'MPN'])).trim()
     };
     [sku_(item.number), sku_(item.sku)].filter(function (k, i, a) { return k && a.indexOf(k) === i; }).forEach(function (k) { (out[k] = out[k] || []).push(item); });
   });

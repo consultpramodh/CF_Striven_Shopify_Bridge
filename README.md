@@ -20,7 +20,7 @@ A small Google Apps Script project bound to a Google Sheet, for Classic Fireplac
 
 **Notify: manufacturer websites.** This only reports; it changes nothing.
 
-- In **Manufacturer Sites**, add one row per manufacturer with its product-page pattern, e.g. `https://brand.com/products/{sku}`. You can use `{sku}`, `{itemnumber}` and `{upc}`.
+- In **Manufacturer Sites**, add one row per manufacturer with its product-page pattern, e.g. `https://brand.com/products/{sku}`. You can use `{itemnumber}`, `{mpn}` (Striven ManufacturePart), `{upc}` or `{sku}`.
 - Each page is built from the item's Manufacturer and SKU in the Striven data, then read weekly.
 - Prices that differ from Striven's target or Shopify are emailed and listed in **Manufacturer Prices**.
 

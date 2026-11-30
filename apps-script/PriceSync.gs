@@ -11,7 +11,8 @@
  *
  * NOTIFY (reports only, changes nothing):
  *   checkManufacturerPrices(): builds each product's manufacturer page from one URL pattern per
- *   manufacturer in "Manufacturer Sites", reads the price, and emails where the website differs
+ *   manufacturer in "Manufacturer Sites" ({sku}, {itemnumber}, {mpn} = ManufacturePart, {upc}),
+ *   reads the price, and emails where the website differs
  *   from Striven's target or Shopify's price.
  */
 
@@ -42,7 +43,7 @@ function checkManufacturerPrices() {
     const it = list[0];
     v.target = strivenTarget_(it);
     const url = String(site['Product URL']).replace(/\{sku\}/gi, encodeURIComponent(it.sku || it.number))
-      .replace(/\{itemnumber\}/gi, encodeURIComponent(it.number)).replace(/\{upc\}/gi, encodeURIComponent(it.upc));
+      .replace(/\{itemnumber\}/gi, encodeURIComponent(it.number)).replace(/\{upc\}/gi, encodeURIComponent(it.upc)).replace(/\{mpn\}/gi, encodeURIComponent(it.mpn || it.number));
     const prev = previous[sku_(v.sku)];
     const fresh = prev && prev['URL'] === url && prev['Checked At'] && Date.now() - new Date(prev['Checked At']).getTime() < CONFIG.MFR_RECHECK_DAYS * 86400000;
     const row = fresh ? prev : { 'SKU': v.sku, 'Manufacturer': it.manufacturer, 'URL': url, pattern: site['Price Pattern'], due: true };

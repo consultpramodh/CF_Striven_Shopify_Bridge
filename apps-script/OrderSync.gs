@@ -137,16 +137,24 @@ function loadStrivenLookups_() {
   const add = function (map, key, id) { if (!key || !id) return; map[key] = map[key] || []; if (map[key].indexOf(id) === -1) map[key].push(id); };
   const items = strivenItemsBySku_();
   Object.keys(items).forEach(function (k) { items[k].forEach(function (it) { add(data.itemsBySku, k, it.id); }); });
-  const customers = readStriven_(CONFIG.STRIVEN_CUSTOMERS_TAB).concat(readSheet_(SHEETS.NEW_CUSTOMERS).rows);
-  customers.forEach(function (r) {
-    const id = Number(pick_(r, ['Customer ID', 'CustomerID', 'CustomerId', 'Id']));
-    String(pick_(r, ['Email', 'Customer Email', 'Primary Email'])).split(/[;,\s]+/).forEach(function (e) { add(data.byEmail, email_(e), id); });
-    add(data.byPhone, phone_(pick_(r, ['Phone', 'Primary Phone', 'Phone Number'])), id);
-    if (r['Address 1'] !== undefined && r['Created'] !== undefined) add(data.byAddress, address_(r['Address 1'], r['Postal Code']), id);
+
+  // Customers: CustomerId, Number, PrimaryPhone, AddressFullAddress, PrimaryContactPrimaryEmail.
+  const idByNumber = {};
+  readStriven_(CONFIG.STRIVEN_CUSTOMERS_TAB).concat(readSheet_(SHEETS.NEW_CUSTOMERS).rows).forEach(function (r) {
+    const id = Number(pick_(r, ['CustomerId', 'Customer ID', 'CustomerID', 'Id']));
+    if (!id) return;
+    const number = String(pick_(r, ['Number', 'CustomerNumber'])).trim();
+    if (number) idByNumber[number] = id;
+    String(pick_(r, ['PrimaryContactPrimaryEmail', 'Email', 'Customer Email', 'Primary Email'])).split(/[;,\s]+/).forEach(function (e) { add(data.byEmail, email_(e), id); });
+    add(data.byPhone, phone_(pick_(r, ['PrimaryPhone', 'Phone', 'Primary Phone'])), id);
+    add(data.byAddress, fullAddress_(pick_(r, ['AddressFullAddress', 'Address 1']), pick_(r, ['AddressZip', 'Postal Code'])), id);
   });
+
+  // Locations are linked by customer NUMBER: CustomerNumber, PrimaryPhone, AddressFullAddress, AddressZip.
   readStriven_(CONFIG.STRIVEN_LOCATIONS_TAB).forEach(function (r) {
-    add(data.byAddress, address_(pick_(r, ['Address 1', 'Address1', 'Address Line 1', 'Street']), pick_(r, ['Postal Code', 'PostalCode', 'Zip', 'ZipCode'])),
-      Number(pick_(r, ['Customer ID', 'CustomerID', 'CustomerId'])));
+    const id = idByNumber[String(pick_(r, ['CustomerNumber', 'Customer Number'])).trim()] || Number(pick_(r, ['CustomerId', 'Customer ID']));
+    add(data.byAddress, fullAddress_(pick_(r, ['AddressFullAddress', 'Address 1']), pick_(r, ['AddressZip', 'Postal Code'])), id);
+    add(data.byPhone, phone_(pick_(r, ['PrimaryPhone', 'Phone'])), id);
   });
   return data;
 }
@@ -235,6 +243,13 @@ function customerName_(o) {
 }
 function email_(v) { const s = String(v || '').trim().toLowerCase(); return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s) ? s : ''; }
 function phone_(v) { const d = String(v || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; }
+/** "311 BROOKWOOD BLVD, WHITBY, ON L1R1S6" (+ optional zip column) → address key. */
+function fullAddress_(full, zip) {
+  const text = String(full || '');
+  const postal = String(zip || '').trim() || (text.match(/[A-Za-z]\d[A-Za-z]\s?\d[A-Za-z]\d/) || [''])[0];
+  return address_(text.split(',')[0], postal);
+}
+
 function address_(street, postal) {
   const zip = String(postal || '').replace(/\s/g, '').toUpperCase();
   const abbr = { street: 'st', avenue: 'ave', road: 'rd', drive: 'dr', crescent: 'cres', boulevard: 'blvd', court: 'crt', place: 'pl', lane: 'ln', circle: 'cir', north: 'n', south: 's', east: 'e', west: 'w' };

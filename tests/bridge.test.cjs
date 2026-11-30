@@ -29,11 +29,15 @@ let props, shop, striven, pages, calls, mails, triggers, tokenRequests, shopToke
 function reset() {
   book = {};
   strivenBook = {
-    Striven_Items: new Sheet('Striven_Items', [['Id', 'ItemNumber', 'ItemName', 'Price', 'MAPPricing', 'Manufacturer', 'ItemsSKU', 'ItemsUPC'],
-      [501, 'FP-100', 'Fireplace', 2000, 2199, 'Napoleon', '', '0123'], [502, 'LOG-1', 'Logs', 50, 0, 'Napoleon', '', ''],
-      [601, 'DUP', 'D1', 1, 0, '', '', ''], [602, 'DUP', 'D2', 1, 0, '', '', ''], [900, 'SHIP', 'Shipping', 0, 0, '', '', ''], [503, 'TR-7', 'Grill', 900, 0, 'Traeger', 'TFB-7', '']]),
-    Striven_Customers: new Sheet('Striven_Customers', [['Customer ID', 'Name', 'Email', 'Phone'], [7001, 'Ann Smith', 'ann@example.com', '416-555-0100'], [7002, 'Twin A', 'twin@example.com', ''], [7003, 'Twin B', 'twin@example.com', '']]),
-    'Striven Customer Locations': new Sheet('Striven Customer Locations', [['Customer ID', 'Address 1', 'Postal Code'], [7004, '12 Maple Street', 'L4C 1A1']])
+    Striven_Items: new Sheet('Striven_Items', [['ItemNumber', 'Id', 'ItemName', 'Price', 'MAPPricing', 'Manufacturer', 'ManufacturePart', 'ItemsUPC'],
+      ['FP-100', 501, 'Fireplace', 2000, 2199, 'Napoleon', 'NZ-100', '0123'], ['LOG-1', 502, 'Logs', 50, 0, 'Napoleon', '', ''],
+      ['DUP', 601, 'D1', 1, 0, '', '', ''], ['DUP', 602, 'D2', 1, 0, '', '', ''], ['SHIP', 900, 'Shipping', 0, 0, '', '', ''], ['TFB-7', 503, 'Grill', 900, 0, 'Traeger', 'TFB07', '']]),
+    Striven_Customers: new Sheet('Striven_Customers', [['CustomerId', 'Number', 'Name', 'PrimaryPhone', 'CreatedOn', 'AddressFullAddress', 'PrimaryContactFullName', 'PrimaryContactPrimaryEmail'],
+      [7001, '7001', 'Ann Smith', '416-555-0100', '', '1 King St, Toronto, ON M5H 1A1, CANADA', 'Ann Smith', 'ann@example.com'],
+      [7002, '7002', 'Twin A', '', '', '', '', 'twin@example.com'], [7003, '7003', 'Twin B', '', '', '', '', 'twin@example.com'],
+      [7004, 'C-88', 'Maple Home', '', '', '402 Frontier Crt., Pickering, ON', '', '']]),
+    'Striven Customer Locations': new Sheet('Striven Customer Locations', [['CreatedOn', 'CustomerNumber', 'CustomerName', 'LocationId', 'LocationName', 'PrimaryPhone', 'AddressFullAddress', 'AddressCity', 'AddressZip'],
+      ['', 'C-88', 'Maple Home', 1, 'Home', '', '12 Maple Street, Richmond Hill, ON L4C 1A1', 'Richmond Hill', '']])
   };
   props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_x', STRIVEN_CLIENT_ID: 'id', STRIVEN_CLIENT_SECRET: 'sec' };
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
@@ -103,7 +107,7 @@ test('Reads price from JSON-LD, meta tags, and a custom pattern', () => {
 });
 
 test('Variance follows the existing rules: MAP first, raise only, skip sale/duplicates/zero', () => {
-  strivenBook.Striven_Items.data.push([504, 'BASE-1', 'No MAP', 300, '', 'Napoleon', '', ''], [505, 'ZERO-1', 'Zero MAP', 300, 0, '', '', '']);
+  strivenBook.Striven_Items.data.push(['BASE-1', 504, 'No MAP', 300, '', 'Napoleon', '', ''], ['ZERO-1', 505, 'Zero MAP', 300, 0, '', '', ''], ['TR-7', 506, 'Smoker', 900, '', '', '', '']);
   shop.variants = [
     variant(1, 'FP-100', 1999),       // MAP 2199 → raise
     variant(2, 'LOG-1', 50),          // MAP 0 → target 0 → skipped
@@ -112,7 +116,7 @@ test('Variance follows the existing rules: MAP first, raise only, skip sale/dupl
     variant(5, 'BASE-1', 250),        // no MAP → Price 300 → raise
     variant(6, 'FP-100', 1500, '2500'), // on sale → skipped
     variant(7, 'ZERO-1', 100),        // MAP 0 → skipped
-    variant(8, 'TFB-7', 100)          // matches ItemsSKU only, not ItemNumber → skipped as before
+    variant(8, 'TFB-7', 100)          // MAP 0 → target 0 → skipped
   ];
   assert.equal(ctx.buildVariance(), 2);
   assert.deepEqual(rows('Variance').map(r => [r.SKU, r['Shopify Price'], r['Target Price'], r['Delta (Shopify - Striven)'], r['Update Shopify?']]),
@@ -143,8 +147,8 @@ test('Push refuses changed price, changed SKU, inactive or sale variants', () =>
 
 test('Manufacturer check builds pages from item data and only notifies', () => {
   shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'LOG-1', 50), variant(3, 'TFB-7', 900), variant(4, 'DUP', 1)];
-  book['Manufacturer Sites'] = new Sheet('Manufacturer Sites', [['Manufacturer', 'Product URL', 'Price Pattern'], ['napoleon', 'https://napoleon.test/p/{itemnumber}', ''], ['Traeger', 'https://traeger.test/{sku}', 'Price: \\$([\\d,.]+)']]);
-  pages['https://napoleon.test/p/FP-100'] = '<meta itemprop="price" content="2249">';
+  book['Manufacturer Sites'] = new Sheet('Manufacturer Sites', [['Manufacturer', 'Product URL', 'Price Pattern'], ['napoleon', 'https://napoleon.test/p/{mpn}', ''], ['Traeger', 'https://traeger.test/{itemnumber}', 'Price: \\$([\\d,.]+)']]);
+  pages['https://napoleon.test/p/NZ-100'] = '<meta itemprop="price" content="2249">';
   pages['https://traeger.test/TFB-7'] = '<b>Price: $900.00</b>';
   const r = ctx.checkManufacturerPrices();
   assert.deepEqual({ ...r }, { products: 3, checked: 3, found: 2, discrepancies: 1 });
@@ -219,7 +223,7 @@ test('No match → new customer created once, and remembered for the next order'
   assert.deepEqual(rows('Orders').map(r => r['Striven Customer']), [8001, 8001]);
   assert.equal(rows('Orders')[1]['Customer Match'], 'matched by email');
   assert.deepEqual(rows('Created Customers').map(r => [r['Customer ID'], r.Email]), [[8001, 'new@example.com']]);
-  assert.equal(strivenBook.Striven_Customers.data.length, 4, 'the shared Striven data is never written to');
+  assert.equal(strivenBook.Striven_Customers.data.length, 5, 'the shared Striven data is never written to');
 });
 
 test('Several matching customers → needs attention; typed ID resolves it', () => {
@@ -288,10 +292,10 @@ test('Self-test passes when everything is in place and names what is missing oth
   assert.ok(r.every(x => x.startsWith('✅')), r.join('\n'));
   assert.match(r[1], /connected to "Classic Fireplace"/);
   delete props.STRIVEN_CLIENT_SECRET;
-  strivenBook['Striven Customer Locations'] = new Sheet('Striven Customer Locations', [['Customer ID', 'City'], [1, 'Toronto']]);
+  strivenBook['Striven Customer Locations'] = new Sheet('Striven Customer Locations', [['CustomerNumber', 'City'], [1, 'Toronto']]);
   r = ctx.selfTest();
   assert.match(r[0], /❌ Script Properties: missing Striven_CLIENT_ID \+ Striven_CLIENT_SECRET/);
-  assert.match(r[5], /❌ .*missing column\(s\): Address 1, Postal Code/);
+  assert.match(r[5], /❌ .*missing column\(s\): AddressFullAddress, AddressZip. Columns found: CustomerNumber, City/);
   assert.equal(shop.priceUpdates.length + striven.salesOrders.length + striven.customersCreated.length, 0, 'read-only');
 });
 

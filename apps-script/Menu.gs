@@ -62,7 +62,7 @@ function selfTest() {
   const columns = function (tab, needed) {
     const rows = readStriven_(tab);
     const missing = needed.filter(function (names) { return !names.some(function (n) { return rows[0][n] !== undefined; }); }).map(function (n) { return n[0]; });
-    if (missing.length) throw new Error(rows.length + ' rows, but missing column(s): ' + missing.join(', '));
+    if (missing.length) throw new Error(rows.length + ' rows, but missing column(s): ' + missing.join(', ') + '. Columns found: ' + Object.keys(rows[0]).join(', '));
     return rows.length + ' rows';
   };
   check('Striven items tab "' + CONFIG.STRIVEN_ITEMS_TAB + '"', function () {
@@ -70,10 +70,11 @@ function selfTest() {
       ['MAPPricing', 'MAP Pricing', 'MAPPrice', 'MAP Price'], ['Manufacturer', 'ManufacturerName', 'Manufacturer Name']]);
   });
   check('Striven customers tab "' + CONFIG.STRIVEN_CUSTOMERS_TAB + '"', function () {
-    return columns(CONFIG.STRIVEN_CUSTOMERS_TAB, [['Customer ID', 'CustomerID', 'CustomerId', 'Id'], ['Email', 'Customer Email', 'Primary Email'], ['Phone', 'Primary Phone', 'Phone Number']]);
+    return columns(CONFIG.STRIVEN_CUSTOMERS_TAB, [['CustomerId', 'Customer ID'], ['Number', 'CustomerNumber'], ['PrimaryContactPrimaryEmail', 'Email'],
+      ['PrimaryPhone', 'Phone'], ['AddressFullAddress', 'Address 1']]);
   });
   check('Striven locations tab "' + CONFIG.STRIVEN_LOCATIONS_TAB + '"', function () {
-    return columns(CONFIG.STRIVEN_LOCATIONS_TAB, [['Customer ID', 'CustomerID', 'CustomerId'], ['Address 1', 'Address1', 'Address Line 1', 'Street'], ['Postal Code', 'PostalCode', 'Zip', 'ZipCode']]);
+    return columns(CONFIG.STRIVEN_LOCATIONS_TAB, [['CustomerNumber', 'Customer Number', 'CustomerId'], ['AddressFullAddress', 'Address 1'], ['AddressZip', 'Postal Code']]);
   });
   check('Order mode', function () { return CONFIG.ORDER_MODE + (CONFIG.ORDER_MODE === 'LIVE' ? ' (creates customers and sales orders!)' : ' (writes nothing)'); });
 
