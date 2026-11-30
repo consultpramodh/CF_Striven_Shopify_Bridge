@@ -31,7 +31,7 @@ function reset() {
   strivenBook = {
     Striven_Items: new Sheet('Striven_Items', [['ItemNumber', 'Id', 'ItemName', 'Price', 'MAPPricing', 'Manufacturer', 'ManufacturePart', 'ItemsUPC'],
       ['FP-100', 501, 'Fireplace', 2000, 2199, 'Napoleon', 'NZ-100', '0123'], ['LOG-1', 502, 'Logs', 50, 0, 'Napoleon', '', ''],
-      ['DUP', 601, 'D1', 1, 0, '', '', ''], ['DUP', 602, 'D2', 1, 0, '', '', ''], ['SHIP', 900, 'Shipping', 0, 0, '', '', ''], ['TFB-7', 503, 'Grill', 900, 0, 'Traeger', 'TFB07', '']]),
+      ['DUP', 601, 'D1', 1, 0, '', '', ''], ['DUP', 602, 'D2', 1, 0, '', '', ''], ['', 900, ' Shopify Delivery', 0, 0, '', '', ''], ['TFB-7', 503, 'Grill', 900, 0, 'Traeger', 'TFB07', '']]),
     Striven_Customers: new Sheet('Striven_Customers', [['CustomerId', 'Number', 'Name', 'PrimaryPhone', 'CreatedOn', 'AddressFullAddress', 'PrimaryContactFullName', 'PrimaryContactPrimaryEmail'],
       [7001, '7001', 'Ann Smith', '416-555-0100', '', '1 King St, Toronto, ON M5H 1A1, CANADA', 'Ann Smith', 'ann@example.com'],
       [7002, '7002', 'Twin A', '', '', '', '', 'twin@example.com'], [7003, '7003', 'Twin B', '', '', '', '', 'twin@example.com'],
@@ -43,7 +43,7 @@ function reset() {
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
-  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_NUMBER = ''; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
 
@@ -245,14 +245,17 @@ test('Unknown or ambiguous SKUs stop the order before anything is created', () =
   assert.equal(striven.customersCreated.length + striven.salesOrders.length, 0);
 });
 
-test('Shipping uses the Striven item named by Item Number', () => {
-  live(); order({ totalShippingPriceSet: { shopMoney: { amount: '75' } } });
+test('Shipping uses the Striven item Id (even with a blank Item Number) and names it in TEST mode', () => {
+  order({ totalShippingPriceSet: { shopMoney: { amount: '75' } } });
   ctx.syncOrders();
-  assert.match(rows('Orders')[0].Message, /shipping 75.00 \(set CONFIG.SHIPPING_ITEM_NUMBER\)/);
-  ctx.CONFIG.SHIPPING_ITEM_NUMBER = 'nope'; setCell('Orders', 0, 'Status', 'NEW');
+  assert.match(rows('Orders')[0].Message, /shipping 75.00 \(set CONFIG.SHIPPING_ITEM_ID\)/);
+  ctx.CONFIG.SHIPPING_ITEM_ID = 12345; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.match(rows('Orders')[0].Message, /shipping item "nope" not found in Striven/);
-  ctx.CONFIG.SHIPPING_ITEM_NUMBER = 'ship'; setCell('Orders', 0, 'Status', 'NEW');
+  assert.match(rows('Orders')[0].Message, /shipping item Id 12345 not found/);
+  ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[0].Message, 'Would create SO with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"');
+  live(); setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   assert.deepEqual(striven.salesOrders[0].LineItems[2], { Item: { Id: 900 }, Description: 'Shipping', Qty: 1, Price: 75 });
 });

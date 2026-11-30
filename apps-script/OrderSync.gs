@@ -86,11 +86,15 @@ function processOrder_(t, r, data) {
     lines.push({ itemId: ids[0], description: l.name, qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount) });
   });
   const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
+  let shippingNote = '';
   if (shipping > 0) {
-    const shipIds = CONFIG.SHIPPING_ITEM_NUMBER ? (data.itemsBySku[sku_(CONFIG.SHIPPING_ITEM_NUMBER)] || []) : [];
-    if (!CONFIG.SHIPPING_ITEM_NUMBER) missing.push('shipping ' + shipping.toFixed(2) + ' (set CONFIG.SHIPPING_ITEM_NUMBER)');
-    else if (shipIds.length !== 1) missing.push('shipping item "' + CONFIG.SHIPPING_ITEM_NUMBER + '" ' + (shipIds.length ? 'matches ' + shipIds.length + ' Striven items' : 'not found in Striven'));
-    else lines.push({ itemId: shipIds[0], description: 'Shipping', qty: 1, price: shipping });
+    const shipItem = data.itemsById[CONFIG.SHIPPING_ITEM_ID];
+    if (!CONFIG.SHIPPING_ITEM_ID) missing.push('shipping ' + shipping.toFixed(2) + ' (set CONFIG.SHIPPING_ITEM_ID)');
+    else if (!shipItem) missing.push('shipping item Id ' + CONFIG.SHIPPING_ITEM_ID + ' not found in Striven items');
+    else {
+      lines.push({ itemId: CONFIG.SHIPPING_ITEM_ID, description: 'Shipping', qty: 1, price: shipping });
+      shippingNote = ', incl. shipping ' + shipping.toFixed(2) + ' on item ' + CONFIG.SHIPPING_ITEM_ID + ' "' + shipItem.name.trim() + '"';
+    }
   }
   if (missing.length) return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Unmatched: ' + missing.join(', '), 'Updated': new Date() });
 
@@ -104,7 +108,7 @@ function processOrder_(t, r, data) {
     return updateRow_(t, r, {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
       'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' : 'Would create new customer: ' + customerName_(o),
-      'Message': 'Would create SO with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date()
+      'Message': 'Would create SO with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote, 'Updated': new Date()
     });
   }
 
@@ -135,9 +139,11 @@ const NEW_CUSTOMER_HEADERS = ['Customer ID', 'Name', 'Email', 'Phone', 'Address 
  * (kept in "Created Customers" until the Striven data catches up).
  */
 function loadStrivenLookups_() {
-  const data = { itemsBySku: {}, byEmail: {}, byPhone: {}, byAddress: {} };
+  const data = { itemsBySku: {}, itemsById: {}, byEmail: {}, byPhone: {}, byAddress: {} };
   const add = function (map, key, id) { if (!key || !id) return; map[key] = map[key] || []; if (map[key].indexOf(id) === -1) map[key].push(id); };
-  const items = strivenItemsBySku_();
+  const all = strivenItems_();
+  all.forEach(function (it) { if (it.id) data.itemsById[it.id] = it; });
+  const items = strivenItemsBySku_(all);
   Object.keys(items).forEach(function (k) { items[k].forEach(function (it) { add(data.itemsBySku, k, it.id); }); });
 
   // Customers: CustomerId, Number, PrimaryPhone, AddressFullAddress, PrimaryContactPrimaryEmail.

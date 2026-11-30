@@ -46,7 +46,7 @@ const CONFIG = {
   ORDER_START_DATE: '',              // ISO date; orders created before this are ignored (set at switch-over)
   ORDERS_PER_RUN: 10,
   SALES_ORDER_STATUS_ID: 19,         // Striven status for new sales orders (19 = Quoted)
-  SHIPPING_ITEM_NUMBER: '',          // Striven Item Number used for Shopify shipping charges, e.g. 'DELIVERY'
+  SHIPPING_ITEM_ID: 1,               // Striven item (Id from its Striven page URL .../items/<Id>) used for Shopify shipping; 0 = none
   TAG_SHOPIFY_ORDERS: true           // add "striven-so-<number>" to the Shopify order (needs write_orders)
 };
 
@@ -162,11 +162,10 @@ function readStriven_(tab) {
   return values.slice(1).map(function (v) { const o = {}; headers.forEach(function (h, j) { o[h] = v[j]; }); return o; });
 }
 
-/** Striven items keyed by SKU (Item Number, plus the separate SKU field when it differs). */
-function strivenItemsBySku_() {
-  const out = {};
-  readStriven_(CONFIG.STRIVEN_ITEMS_TAB).forEach(function (r) {
-    const item = {
+/** All Striven items (including those with a blank Item Number). */
+function strivenItems_() {
+  return readStriven_(CONFIG.STRIVEN_ITEMS_TAB).map(function (r) {
+    return {
       id: Number(pick_(r, ['Id', 'ItemId', 'ItemID', 'Item ID'])), number: String(pick_(r, ['ItemNumber', 'Item Number'])),
       name: String(pick_(r, ['ItemName', 'Item Name', 'Name'])),
       price: money_(pick_(r, ['Price', 'ItemPrice', 'Item Price'])), map: money_(pick_(r, ['MAPPricing', 'MAP Pricing', 'MAPPrice', 'MAP Price'])),
@@ -174,6 +173,13 @@ function strivenItemsBySku_() {
       sku: String(pick_(r, ['ItemsSKU', 'ItemSKU', 'Item SKU', 'SKU'])).trim(), upc: String(pick_(r, ['ItemsUPC', 'ItemUPC', 'Item UPC', 'UPC'])).trim(),
       mpn: String(pick_(r, ['ManufacturePart', 'ManufacturerPart', 'Manufacturer Part', 'MPN'])).trim()
     };
+  });
+}
+
+/** Striven items keyed by SKU (Item Number, plus the separate SKU field when it differs). */
+function strivenItemsBySku_(all) {
+  const out = {};
+  (all || strivenItems_()).forEach(function (item) {
     [sku_(item.number), sku_(item.sku)].filter(function (k, i, a) { return k && a.indexOf(k) === i; }).forEach(function (k) { (out[k] = out[k] || []).push(item); });
   });
   return out;
