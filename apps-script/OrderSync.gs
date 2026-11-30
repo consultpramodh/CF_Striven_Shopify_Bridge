@@ -118,7 +118,7 @@ function processOrder_(t, r, data) {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
       'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' + (incompleteCreatedCustomers_()[match.id] ? '; would complete its profile: ' + profilePlan_(o) : '')
         : 'Would create new customer "' + customerName_(o) + '" with ' + profilePlan_(o) + (orphanContactId ? ' (linking existing contact ' + orphanContactId + ')' : ''),
-      'Message': 'Would create "Online Order ' + o.name + '" (' + STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] + ', not invoiced) with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeOrderFields_(o, exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
+      'Message': 'Would create "Online Order ' + o.name + '" (' + STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] + ', not invoiced, ' + contactPlan_(match, o, orphanContactId) + ', ' + addressPlan_(o) + ') with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeOrderFields_(o, exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
     });
   }
 
@@ -134,14 +134,17 @@ function processOrder_(t, r, data) {
     profile = completeCustomer_(customerId, o);
   }
   updateRow_(t, r, { 'Striven Customer': customerId, 'Customer Match': how + (profile ? '; profile complete (contact ' + (profile.contactId || '-') + ', bill-to ' + (profile.billToId || '-') + ', ship-to ' + (profile.shipToId || '-') + ')' : '') });
+  // Bill-to and ship-to on every order: from the new/completed profile, or matched (and if needed added) for existing customers.
+  const locs = profile && profile.billToId ? { billToId: profile.billToId, shipToId: isPickup_(o) ? profile.billToId : (profile.shipToId || profile.billToId) } : orderLocations_(customerId, o);
+  const contact = profile && profile.contactId ? { id: profile.contactId, how: 'profile' } : orderContact_(customerId, o);
   const soBody = salesOrderPayload_(o, customerId, lines, ex);
-  if (profile && profile.contactId) soBody.contact = { id: profile.contactId };
-  if (profile && profile.billToId) soBody.billToLocation = { id: profile.billToId };
-  if (profile && profile.shipToId) soBody.shipToLocation = { id: profile.shipToId };
+  if (contact.id) soBody.contact = { id: contact.id };
+  if (locs.billToId) soBody.billToLocation = { id: locs.billToId };
+  if (locs.shipToId) soBody.shipToLocation = { id: locs.shipToId };
   const so = striven_('post', '/v1/sales-orders', soBody);
   const soNumber = so && (so.orderNumber || so.OrderNumber || so.id || so.Id);
   if (!soNumber) throw new Error('Striven did not return a sales order number. Check Striven before retrying.');
-  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'Type "' + ex.type.name + '", ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
+  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'Type "' + ex.type.name + '", contact ' + (contact.id || '-') + ', bill-to ' + (locs.billToId || '-') + ', ship-to ' + (locs.shipToId || '-') + ', ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
   if (CONFIG.TAG_SHOPIFY_ORDERS) {
     try { shopify_('mutation($id: ID!, $t: [String!]!) { tagsAdd(id: $id, tags: $t) { userErrors { message } } }', { id: o.id, t: ['striven-so-' + soNumber] }); }
     catch (e) { log_('Could not tag ' + o.name + ' (needs write_orders scope): ' + e.message); }
@@ -419,29 +422,8 @@ function completeCustomer_(customerId, o) {
   }
 
   // 2. Locations.
-  const locs = striven_('get', '/v1/customers/' + customerId + '/locations') || {};
-  const rows = locs.data || locs.Data || [];
-  const findLoc = function (a) {
-    const key = address_(a.address1, a.zip);
-    return rows.filter(function (l) {
-      const ad = l.address || l.Address || {};
-      const street = ad.address1 || ad.Address1;
-      const zip = ad.postalCode || ad.PostalCode;
-      return key && (address_(street, zip) === key || fullAddress_(ad.fullAddress || ad.FullAddress, zip) === key);
-    })[0];
-  };
-  const ensureLoc = function (a, label, primary) {
-    const hit = findLoc(a);
-    if (hit) return Number(hit.id || hit.Id);
-    if (!a.address1) return 0;
-    const ad = strivenAddress_(a);
-    const l = striven_('post', '/v1/customers/' + customerId + '/location', { Id: 0, Name: label, IsPrimary: primary,
-      Address: { Address1: ad.address1, Address2: ad.address2, City: ad.city, State: ad.state, PostalCode: ad.postalCode, Country: ad.country } }) || {};
-    const id = Number(l.id || l.Id);
-    if (!id) throw new Error('Striven did not return the new location ID.');
-    rows.push({ id: id, address: { address1: ad.address1, postalCode: ad.postalCode } });
-    return id;
-  };
+  const rows = customerLocations_(customerId);
+  const ensureLoc = function (a, label, primary) { return ensureLocation_(customerId, rows, a, label, primary); };
   out.billToId = ensureLoc(bill, name, true);
   out.shipToId = address_(ship.address1, ship.zip) === address_(bill.address1, bill.zip) ? out.billToId : ensureLoc(ship, 'Ship to - ' + (ship.address1 || ''), false);
 
@@ -457,6 +439,93 @@ function completeCustomer_(customerId, o) {
   ensureMobilePhones_(customerId, out.contactId);
   markProfileComplete_(customerId, out);
   return out;
+}
+
+/** The customer's locations (GET /v1/customers/{id}/locations). */
+function customerLocations_(customerId) {
+  const locs = striven_('get', '/v1/customers/' + customerId + '/locations') || {};
+  return (Array.isArray(locs) ? locs : (locs.data || locs.Data || [])).slice();
+}
+
+/** The location in `rows` with the same street and postal code as Shopify address `a`, or null. */
+function findLocation_(rows, a) {
+  const key = address_(a.address1, a.zip);
+  return rows.filter(function (l) {
+    const ad = l.address || l.Address || {};
+    const zip = ad.postalCode || ad.PostalCode;
+    return key && (address_(ad.address1 || ad.Address1, zip) === key || fullAddress_(ad.fullAddress || ad.FullAddress, zip) === key);
+  })[0] || null;
+}
+
+/** Id of the location for address `a`, adding it (POST /v1/customers/{id}/location) when the customer doesn't have it. */
+function ensureLocation_(customerId, rows, a, label, primary) {
+  const hit = findLocation_(rows, a);
+  if (hit) return Number(hit.id || hit.Id);
+  if (!a.address1) return 0;
+  const ad = strivenAddress_(a);
+  const l = striven_('post', '/v1/customers/' + customerId + '/location', { Id: 0, Name: label, IsPrimary: !!primary,
+    Address: { Address1: ad.address1, Address2: ad.address2, City: ad.city, State: ad.state, PostalCode: ad.postalCode, Country: ad.country } }) || {};
+  const id = Number(l.id || l.Id);
+  if (!id) throw new Error('Striven did not return the new location ID.');
+  rows.push({ id: id, address: { address1: ad.address1, postalCode: ad.postalCode } });
+  log_('Added location ' + id + ' "' + label + '" to customer ' + customerId + '.');
+  return id;
+}
+
+/**
+ * Contact for an existing customer's sales order: the customer's contact with the buyer's email
+ * (POST /v1/contacts/search), otherwise the customer's primary contact. Read-only.
+ * Returns { id, how } (id 0 when the customer has no contact).
+ */
+function orderContact_(customerId, o) {
+  const email = email_(o.email);
+  if (email) {
+    const res = striven_('post', '/v1/contacts/search', { Email: email, PageIndex: 0, PageSize: 5 }) || {};
+    const hits = res.data || res.Data || [];
+    for (let i = 0; i < hits.length; i++) {
+      const c = striven_('get', '/v1/contacts/' + (hits[i].id || hits[i].Id)) || {};
+      const mine = (c.customerAssociations || []).some(function (a) { return a && a.customer && Number(a.customer.id) === Number(customerId) && a.active !== false; });
+      if (mine) return { id: Number(c.id || hits[i].id || hits[i].Id), how: 'buyer\'s email' };
+    }
+  }
+  const cust = striven_('get', '/v1/customers/' + customerId) || {};
+  const primary = Number((cust.primaryContact || {}).id) || 0;
+  return { id: primary, how: primary ? 'primary contact' : 'none on customer' };
+}
+
+/** "contact …" for the TEST message. */
+function contactPlan_(match, o, orphanContactId) {
+  if (!match.id) return 'contact ' + (orphanContactId ? orphanContactId + ' (existing, linked)' : 'new (' + (email_(o.email) || 'no email') + ')');
+  if (incompleteCreatedCustomers_()[match.id]) return 'contact from completed profile';
+  const c = orderContact_(match.id, o);
+  return 'contact ' + (c.id ? c.id + ' (' + c.how + ')' : 'none on customer');
+}
+
+/** "bill-to …, ship-to …" for the TEST message. */
+function addressPlan_(o) {
+  const bill = o.billingAddress || o.shippingAddress || {}, ship = o.shippingAddress || bill;
+  const fmt = function (a) { return a.address1 ? '"' + [a.address1, a.city, postal_(a.zip)].filter(Boolean).join(', ') + '"' : 'customer default'; };
+  return 'bill-to ' + fmt(bill) + ', ship-to ' + (isPickup_(o) ? 'same as bill-to (pickup)' : fmt(ship));
+}
+
+/** True when the Shopify order is a local pickup. */
+function isPickup_(o) {
+  return ((o.shippingLines && o.shippingLines.nodes) || []).some(function (l) { return /pick\s*-?\s*up/i.test(l.title || ''); });
+}
+
+/**
+ * Bill-to and ship-to for the sales order of an existing customer: the locations matching the Shopify billing
+ * and delivery addresses. Bill-to falls back to the customer's default; a delivery address the customer doesn't
+ * have yet is added as a new location (nothing existing is changed). Pickup orders use the bill-to as ship-to.
+ */
+function orderLocations_(customerId, o) {
+  const rows = customerLocations_(customerId);
+  const cust = striven_('get', '/v1/customers/' + customerId) || {};
+  const bill = o.billingAddress || o.shippingAddress || {}, ship = o.shippingAddress || o.billingAddress || {};
+  const billHit = findLocation_(rows, bill);
+  const billToId = billHit ? Number(billHit.id || billHit.Id) : Number((cust.billToLocation || {}).id) || ensureLocation_(customerId, rows, bill, String(cust.name || customerName_(o)), false);
+  const shipToId = isPickup_(o) ? billToId : (ship.address1 ? ensureLocation_(customerId, rows, ship, 'Ship to - ' + ship.address1, false) : Number((cust.shipToLocation || {}).id) || billToId);
+  return { billToId: billToId, shipToId: shipToId };
 }
 
 /** Plain-language list of the profile parts that would be created. */
@@ -528,7 +597,7 @@ const STATUS_NAMES_ = { 19: 'Quoted', 22: 'Approved', 25: 'In Progress' };
  * Throws before anything is created when a required field has no usable value.
  */
 function orderCustomFields_(o, ex) {
-  const pickup = ((o.shippingLines && o.shippingLines.nodes) || []).some(function (l) { return /pick\s*-?\s*up/i.test(l.title || ''); });
+  const pickup = isPickup_(o);
   return (ex.customFields || []).map(function (f) {
     let value = f.value, text = f.valueText;
     if (/pick\s*-?\s*up|deliver/i.test(f.name) && f.sourceId) {

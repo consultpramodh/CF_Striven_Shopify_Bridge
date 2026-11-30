@@ -42,8 +42,14 @@ function reset() {
   props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_x', STRIVEN_CLIENT_ID: 'id', STRIVEN_CLIENT_SECRET: 'sec' };
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null,
+    seedExisting: true,
     contactRecords: {}, locations: {}, contactsCreated: [], locationsCreated: [], customerUpdates: [], contactUpdates: [], associations: [], customerRecords: {}, failLocation: false };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
+  // Existing Striven customers have a default bill-to/ship-to location at their address.
+  [[7001, '1 King St', 'M5H 1A1'], [7002, '', ''], [7003, '', ''], [7004, '12 Maple Street', 'L4C 1A1'], [4444, '691 Maclean Drive', 'P4N 7W6']].forEach(([id, a1, pc], i) => {
+    striven.customerRecords[id] = { id, name: 'Customer ' + id, primaryContact: { id: 300 + i }, billToLocation: { id: 100 + i }, shipToLocation: { id: 100 + i } };
+    striven.locations[id] = [{ id: 100 + i, name: 'Main', isPrimary: true, address: { address1: a1, postalCode: pc } }];
+  });
   ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 25232; ctx.CONFIG.SALES_REP_EMAIL = ''; ctx.CONFIG.PHONE_TYPE_ID = 0; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
@@ -275,7 +281,7 @@ test('TEST mode shows the plan and writes nothing', () => {
   const r = rows('Orders')[0];
   assert.equal(r.Status, 'TESTED');
   assert.equal(r['Customer Match'], 'Existing customer 7001 (matched by email)');
-  assert.equal(r.Message, 'Would create "Online Order ' + r['Shopify Order'] + '" (Approved, not invoiced) with 2 line(s), pre-tax 2050.00; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"; Is Pre-Inspection needed?? "No", Pickup or Delivery or Install? "Delivery"');
+  assert.equal(r.Message, 'Would create "Online Order ' + r['Shopify Order'] + '" (Approved, not invoiced, contact 300 (primary contact), bill-to "1 King St, Toronto, M5H 1A1", ship-to "1 King St, Toronto, M5H 1A1") with 2 line(s), pre-tax 2050.00; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"; Is Pre-Inspection needed?? "No", Pickup or Delivery or Install? "Delivery"');
   assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0);
 });
 
@@ -295,7 +301,7 @@ test('LIVE: existing customer → sales order, Shopify tagged', () => {
   assert.deepEqual(so.status, { id: 22 }); assert.equal(so.invoiceStatus, undefined);
   assert.match(so.internalNotes.notesText, /Shopify tax: 266.50/); assert.match(so.internalNotes.notesText, /ann@example.com/);
   assert.deepEqual(so.type, { id: 8 }, 'fireplace (Hearth) is the highest-value line → Hearth example 28153');
-  assert.match(r.Message, /^Type "Fireplace", 2 line/);
+  assert.match(r.Message, /^Type "Fireplace", contact 300, bill-to 100, ship-to 100, 2 line/); assert.deepEqual(so.contact, { id: 300 });
   assert.deepEqual([so.paymentTerm, so.salesRep, so.lineItemsClass, so.invoiceFormat, so.arglAccount], [{ id: 4 }, { id: 12 }, { id: 3 }, { id: 1 }, { id: 1200 }]);
   assert.equal(so.format, undefined, 'empty example fields are not copied'); assert.deepEqual(so.customerNotes, { notesText: '' }, 'notes are never copied from the example');
   assert.match(so.orderDate, /^\d{4}-\d{2}-\d{2}T00:00:00$/);
@@ -374,12 +380,30 @@ test('Completing customer 63491: links orphan contact 57398, adds locations, ret
   assert.match(rows('Created Customers')[0].Profile, /^Complete: contact 57398/);
 });
 
-test('Existing Striven customers are never modified', () => {
+test('Existing customer: bill-to/ship-to come from matching locations; nothing is changed or added', () => {
   live(); order();
   ctx.syncOrders();
   assert.equal(rows('Orders')[0].Status, 'DONE');
+  assert.deepEqual([striven.salesOrders[0].billToLocation, striven.salesOrders[0].shipToLocation], [{ id: 100 }, { id: 100 }]);
   assert.equal(striven.contactsCreated.length + striven.locationsCreated.length + striven.customerUpdates.length, 0);
-  assert.equal(striven.salesOrders[0].billToLocation, undefined);
+});
+
+test('Existing customer with a new delivery address: that address is added as a location and used as ship-to', () => {
+  live(); order({ shippingAddress: { name: 'Ann', address1: '50 Lake Rd', city: 'Barrie', provinceCode: 'ON', zip: 'L4M 1A1', countryCodeV2: 'CA' },
+    billingAddress: { name: 'Ann', address1: '1 King St', city: 'Toronto', zip: 'M5H 1A1' } });
+  ctx.syncOrders();
+  const so = striven.salesOrders[0];
+  assert.deepEqual(so.billToLocation, { id: 100 });
+  assert.deepEqual(striven.locationsCreated.map(l => [l.Name, l.IsPrimary, l.Address.Address1, l.Address.PostalCode]), [['Ship to - 50 Lake Rd', false, '50 Lake Rd', 'L4M 1A1']]);
+  assert.notDeepEqual(so.shipToLocation, { id: 100 });
+  assert.equal(striven.customerUpdates.length, 0, 'customer defaults untouched');
+});
+
+test('Pickup orders use the bill-to as ship-to', () => {
+  live(); order({ shippingLines: { nodes: [{ title: 'Local Pickup - Ajax' }] }, shippingAddress: { address1: '9 Far Away Rd', zip: 'X0X 0X0' } });
+  ctx.syncOrders();
+  assert.deepEqual([striven.salesOrders[0].billToLocation, striven.salesOrders[0].shipToLocation], [{ id: 100 }, { id: 100 }]);
+  assert.equal(striven.locationsCreated.length, 0);
 });
 
 test('Several matching customers → needs attention; typed ID resolves it', () => {
@@ -413,7 +437,7 @@ test('Shipping uses the Striven item Id (even with a blank Item Number) and name
   assert.match(rows('Orders')[0].Message, /incl. shipping 75.00 on item 1 "Delivery Charge"/, 'item missing from the report tab is confirmed live');
   ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.equal(rows('Orders')[0].Message, 'Would create "Online Order ' + rows('Orders')[0]['Shopify Order'] + '" (Approved, not invoiced) with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"; Is Pre-Inspection needed?? "No", Pickup or Delivery or Install? "Delivery"');
+  assert.equal(rows('Orders')[0].Message, 'Would create "Online Order ' + rows('Orders')[0]['Shopify Order'] + '" (Approved, not invoiced, contact 300 (primary contact), bill-to "1 King St, Toronto, M5H 1A1", ship-to "1 King St, Toronto, M5H 1A1") with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"; Is Pre-Inspection needed?? "No", Pickup or Delivery or Install? "Delivery"');
   live(); setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   assert.deepEqual(striven.salesOrders[0].lineItems[2], { item: { id: 900 }, description: 'Shopify Delivery', qty: 1, price: 75, taxable: true, class: { id: 3 } });
@@ -589,6 +613,15 @@ test('A required custom field with no value on the example stops the order befor
   ctx.syncOrders();
   assert.match(rows('Orders')[0].Message, /Required custom field "Is Pre-Inspection needed\?\?" \(Id 775\) has no value on example sales order/);
   assert.equal(striven.customersCreated.length + striven.salesOrders.length, 0);
+});
+
+test('Existing customer: the contact with the buyer\'s email is used over the primary contact', () => {
+  live();
+  striven.contactRecords[777] = { id: 777, emails: [{ email: 'ann@example.com' }], customerAssociations: [{ customer: { id: 7001 }, isPrimary: false, active: true }] };
+  order();
+  ctx.syncOrders();
+  assert.deepEqual(striven.salesOrders[0].contact, { id: 777 });
+  assert.match(rows('Orders')[0].Message, /contact 777/);
 });
 
 console.log('TOTAL ' + passed + ' passed');
