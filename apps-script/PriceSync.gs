@@ -17,6 +17,13 @@
  *   Sites whose URLs are not built from the SKU (e.g. Napoleon) use "find:<link prefix> <listing or sitemap URLs>":
  *   product links are collected from those pages ({page} = 0,1,2…) and matched to the SKU by the end of the link
  *   (…/oakville-x4-gdix4n-1 ↔ GDIX4N-1). Links are kept in "Manufacturer Links" and re-collected weekly.
+ *
+ * NOTIFY: web price check (reports only):
+ *   webPriceCheck() (hourly): once a day sends the next WEB_PRICE_PER_RUN products of WEB_PRICE_MANUFACTURERS
+ *   (most expensive first, each re-checked every WEB_PRICE_RECHECK_DAYS) to Claude as one Message Batch.
+ *   Claude searches the web for the official Canadian price and Canadian competitors' prices. Later runs collect
+ *   the results into "Web Prices" and email products whose Shopify price differs from the official price
+ *   or that a competitor sells for less.
  */
 
 const MFR_SITE_HEADERS = ['Manufacturer', 'Product URL', 'Price Pattern'];
@@ -287,4 +294,146 @@ function setShopifyPrice_(variantId, sku, target, expectedCurrent) {
   if (res.userErrors.length) return 'Error: ' + res.userErrors.map(function (e) { return e.message; }).join('; ');
   const after = money_(read().price);
   return Math.abs(after - target) < 0.005 ? 'Updated ' + current.toFixed(2) + ' → ' + target.toFixed(2) : 'Error: read-back shows ' + after;
+}
+
+
+/* ---------------- NOTIFY: web price check (Claude + web search) ---------------- */
+
+const WEB_PRICE_HEADERS = ['SKU', 'Product', 'Model', 'Shopify Price', 'Striven Target', 'Official Price', 'Official URL',
+  'Lowest Competitor Price', 'Lowest Competitor', 'Competitor URL', 'Other Competitors', 'Flag', 'Confidence', 'Notes', 'Checked At'];
+
+/** Hourly: collect a finished batch; otherwise, once a day, send the next products. */
+function webPriceCheck() {
+  const p = PropertiesService.getScriptProperties();
+  const pending = p.getProperty('WEB_PRICE_BATCH');
+  if (pending) return collectWebPrices_(JSON.parse(pending));
+  const last = Number(p.getProperty('WEB_PRICE_LAST_SUBMIT') || 0);
+  if (Date.now() - last < 20 * 3600000) return { waiting: true };
+  return submitWebPrices_();
+}
+
+/** Menu: send the next products now (if no batch is waiting). */
+function webPriceCheckNow() {
+  const p = PropertiesService.getScriptProperties();
+  if (p.getProperty('WEB_PRICE_BATCH')) return collectWebPrices_(JSON.parse(p.getProperty('WEB_PRICE_BATCH')));
+  return submitWebPrices_();
+}
+
+function submitWebPrices_() {
+  const want = {};
+  (CONFIG.WEB_PRICE_MANUFACTURERS || []).forEach(function (m) { want[String(m).trim().toLowerCase()] = true; });
+  const items = strivenItemsBySku_();
+  const done = {};
+  readSheet_(SHEETS.WEB_PRICES).rows.forEach(function (r) {
+    if (r['Checked At'] && Date.now() - new Date(r['Checked At']).getTime() < CONFIG.WEB_PRICE_RECHECK_DAYS * 86400000) done[sku_(r['SKU'])] = true;
+  });
+  const picked = [], seen = {};
+  fetchShopifyVariants_().forEach(function (v) {
+    const k = sku_(v.sku), list = items[k] || [];
+    if (!k || seen[k] || done[k] || list.length !== 1 || !want[String(list[0].manufacturer).trim().toLowerCase()]) return;
+    seen[k] = true;
+    picked.push({ sku: v.sku, title: v.title, price: money_(v.price), target: strivenTarget_(list[0]), model: list[0].mpn || list[0].number, name: list[0].name });
+  });
+  picked.sort(function (a, b) { return (b.price || 0) - (a.price || 0); });
+  const batch = picked.slice(0, CONFIG.WEB_PRICE_PER_RUN);
+  if (!batch.length) { log_('Web price check: nothing due.'); return { submitted: 0 }; }
+  const res = claude_('post', '/v1/messages/batches', { requests: batch.map(function (b, i) { return { custom_id: 'p' + i, params: webPriceRequest_(b) }; }) });
+  const p = PropertiesService.getScriptProperties();
+  p.setProperty('WEB_PRICE_BATCH', JSON.stringify({ id: res.id, products: batch, at: new Date().toISOString() }));
+  p.setProperty('WEB_PRICE_LAST_SUBMIT', String(Date.now()));
+  log_('Web price check: sent ' + batch.length + ' product(s) to Claude (batch ' + res.id + '); ' + (picked.length - batch.length) + ' more waiting.');
+  return { submitted: batch.length, batch: res.id };
+}
+
+/** One Messages API request: find the official Canadian price and competitor prices, answer as JSON. */
+function webPriceRequest_(b) {
+  return {
+    model: CONFIG.WEB_PRICE_MODEL, max_tokens: 16000,
+    output_config: { effort: CONFIG.WEB_PRICE_EFFORT },
+    tools: [
+      { type: 'web_search_20260209', name: 'web_search', max_uses: CONFIG.WEB_PRICE_MAX_SEARCHES, blocked_domains: CONFIG.WEB_PRICE_EXCLUDE_DOMAINS,
+        user_location: { type: 'approximate', country: 'CA', region: 'Ontario', timezone: 'America/Toronto' } },
+      { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 4, blocked_domains: CONFIG.WEB_PRICE_EXCLUDE_DOMAINS }
+    ],
+    system: 'You check retail prices for a Canadian fireplace and BBQ dealer. Find prices in Canadian dollars for the exact model given ' +
+      '(same model code, same fuel type and size; not a different version, bundle or accessory). Use the manufacturer\'s official Canadian website for the ' +
+      'official price (its MSRP or listed price) and Canadian retailers for competitor prices. Note when a price is a temporary sale. ' +
+      'Prices must be read from pages you found, never estimated. If a price is not shown, use null. ' +
+      'Finish with only one JSON object, no other text: {"official":{"price":number|null,"url":string|null,"note":string},' +
+      '"competitors":[{"seller":string,"price":number,"url":string,"sale":boolean}],"confidence":"high"|"medium"|"low","notes":string}',
+    messages: [{ role: 'user', content: 'Product: ' + b.title + '\nModel / part number: ' + b.model + (b.name ? '\nStriven name: ' + b.name : '') +
+      '\nOur Shopify SKU: ' + b.sku + '\nFind the official Canadian price and up to 5 Canadian competitor prices.' }]
+  };
+}
+
+function collectWebPrices_(pending) {
+  const st = claude_('get', '/v1/messages/batches/' + pending.id);
+  if (st.processing_status !== 'ended') { log_('Web price check: batch ' + pending.id + ' still ' + st.processing_status + '.'); return { waiting: true }; }
+  const results = {};
+  String(UrlFetchApp.fetch(st.results_url, { headers: claudeHeaders_(), muteHttpExceptions: true }).getContentText()).split('\n').forEach(function (line) {
+    if (!line.trim()) return;
+    try { const r = JSON.parse(line); results[r.custom_id] = r.result; } catch (e) { /* skip a bad line */ }
+  });
+  const sheet = readSheet_(SHEETS.WEB_PRICES), bySku = {};
+  sheet.rows.forEach(function (r) { bySku[sku_(r['SKU'])] = r; });
+  const tol = CONFIG.PRICE_TOLERANCE + 1e-9, alerts = [];
+  let found = 0;
+  pending.products.forEach(function (b, i) {
+    const res = results['p' + i] || {};
+    const row = { 'SKU': b.sku, 'Product': b.title, 'Model': b.model, 'Shopify Price': b.price, 'Striven Target': b.target === null ? '' : b.target, 'Checked At': new Date() };
+    const ans = res.type === 'succeeded' ? webPriceAnswer_(res.message) : null;
+    if (!ans) {
+      row['Flag'] = 'Not checked: ' + (res.type === 'succeeded' ? 'no price answer' + (res.message && res.message.stop_reason !== 'end_turn' ? ' (' + res.message.stop_reason + ')' : '') : (res.type || 'no result'));
+      row['Checked At'] = '';   // try again next time
+    } else {
+      const off = ans.official || {}, comps = (ans.competitors || []).filter(function (c) { return money_(c.price) > 0; })
+        .sort(function (a, c) { return money_(a.price) - money_(c.price); });
+      row['Official Price'] = money_(off.price) === null ? '' : money_(off.price);
+      row['Official URL'] = off.url || '';
+      if (comps.length) {
+        row['Lowest Competitor Price'] = money_(comps[0].price); row['Lowest Competitor'] = comps[0].seller + (comps[0].sale ? ' (sale)' : ''); row['Competitor URL'] = comps[0].url || '';
+        row['Other Competitors'] = comps.slice(1).map(function (c) { return c.seller + ' ' + money_(c.price).toFixed(2) + (c.sale ? ' (sale)' : ''); }).join('; ');
+      }
+      row['Confidence'] = ans.confidence || '';
+      row['Notes'] = [off.note, ans.notes].filter(String).join(' ').slice(0, 500);
+      const flags = [], o = money_(off.price);
+      if (o !== null && b.price !== null && Math.abs(o - b.price) > tol) flags.push('Shopify ' + b.price.toFixed(2) + ' vs official ' + o.toFixed(2));
+      if (o !== null && money_(b.target) > 0 && Math.abs(o - b.target) > tol) flags.push('Striven ' + Number(b.target).toFixed(2) + ' vs official ' + o.toFixed(2));
+      if (comps.length && b.price && money_(comps[0].price) <= b.price * (1 - CONFIG.WEB_PRICE_UNDERCUT_PCT / 100))
+        flags.push(comps[0].seller + ' ' + money_(comps[0].price).toFixed(2) + ' is below our ' + b.price.toFixed(2));
+      row['Flag'] = flags.join('; ');
+      if (o !== null || comps.length) found++;
+      if (flags.length) alerts.push(b.sku + ' ' + b.title + ': ' + row['Flag'] + (row['Official URL'] ? ' — ' + row['Official URL'] : ''));
+    }
+    bySku[sku_(b.sku)] = row;
+  });
+  writeSheet_(SHEETS.WEB_PRICES, WEB_PRICE_HEADERS, Object.keys(bySku).map(function (k) { return bySku[k]; }));
+  PropertiesService.getScriptProperties().deleteProperty('WEB_PRICE_BATCH');
+  log_('Web price check: ' + pending.products.length + ' product(s) back, ' + found + ' with prices, ' + alerts.length + ' flagged.');
+  if (alerts.length) notify_(alerts.length + ' web price difference(s) (official site / competitors)', alerts);
+  return { collected: pending.products.length, found: found, flagged: alerts.length };
+}
+
+/** The JSON object at the end of Claude's answer, or null. */
+function webPriceAnswer_(message) {
+  const text = (message && message.content || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join('');
+  const end = text.lastIndexOf('}');
+  for (let start = text.lastIndexOf('{', end); start >= 0; start = text.lastIndexOf('{', start - 1)) {
+    try { const o = JSON.parse(text.slice(start, end + 1)); if (o && (o.official || o.competitors)) return o; } catch (e) { /* widen */ }
+  }
+  return null;
+}
+
+function claudeHeaders_() {
+  return { 'x-api-key': secret_('ANTHROPIC_API_KEY', true), 'anthropic-version': '2026-10-21' };
+}
+
+/** Anthropic API call (raw HTTP: Apps Script has no SDK). */
+function claude_(method, path, body) {
+  const opt = { method: method, headers: claudeHeaders_(), muteHttpExceptions: true, contentType: 'application/json' };
+  if (body) opt.payload = JSON.stringify(body);
+  const res = UrlFetchApp.fetch('https://api.anthropic.com' + path, opt);
+  const code = res.getResponseCode(), text = res.getContentText();
+  if (code >= 300) throw new Error('Claude API ' + method.toUpperCase() + ' ' + path + ' failed (' + code + '): ' + text.slice(0, 300));
+  return JSON.parse(text);
 }

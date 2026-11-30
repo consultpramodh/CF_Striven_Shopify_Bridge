@@ -67,8 +67,17 @@ function fetch(url, opt = {}) {
   }
   if (url.endsWith('/admin/oauth/access_token')) { tokenRequests.push(opt.payload); return res(200, { access_token: 'client-token', expires_in: 86399 }); }
   if (url.startsWith('https://api.striven.com') || url.startsWith('https://report.')) return strivenApi(opt.method, url, opt.payload && JSON.parse(opt.payload));
+  if (url.startsWith('https://api.anthropic.com') || url.startsWith('https://results.anthropic.test')) return claudeApi(opt.method || 'get', url, opt.payload && JSON.parse(opt.payload), opt.headers || {});
   if (pages[url]) return res(200, pages[url]);
   return res(404, 'not found');
+}
+let claude = { batches: [], status: 'in_progress', answers: {} };
+function claudeApi(method, url, body, headers) {
+  if (headers['x-api-key'] !== 'sk-test' || !headers['anthropic-version']) return res(401, { error: { type: 'authentication_error' } });
+  if (method === 'post' && url.endsWith('/v1/messages/batches')) { claude.batches.push(body); return res(200, { id: 'msgbatch_1', processing_status: 'in_progress' }); }
+  if (url.endsWith('/v1/messages/batches/msgbatch_1')) return res(200, { id: 'msgbatch_1', processing_status: claude.status, results_url: 'https://results.anthropic.test/msgbatch_1' });
+  if (url === 'https://results.anthropic.test/msgbatch_1') return res(200, Object.keys(claude.answers).map(k => JSON.stringify({ custom_id: k, result: claude.answers[k] })).join('\n'));
+  return res(404, { error: { type: 'not_found_error' } });
 }
 function shopifyApi({ query, variables: v }) {
   if (query.includes('shop { name }')) return { data: { shop: { name: 'Classic Fireplace' }, productVariants: { nodes: [] } } };
@@ -311,6 +320,36 @@ test('Napoleon-style "find:" site: product links collected from listings/sitemap
   calls = []; delete book['Manufacturer Prices'];
   ctx.checkManufacturerPrices();
   assert.equal(calls.filter(u => /view-all|sitemap|sm-1/.test(u)).length, 0, 'listings not re-read within the week');
+});
+
+test('Web price check: one daily batch of Napoleon products (most expensive first); results flag official and competitor differences', () => {
+  props.ANTHROPIC_API_KEY = 'sk-test'; claude = { batches: [], status: 'in_progress', answers: {} };
+  shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'LOG-1', 50), variant(3, 'TFB-7', 900)];
+  ctx.CONFIG.WEB_PRICE_MANUFACTURERS = ['Napoleon'];
+  const sent = ctx.webPriceCheck();
+  assert.equal(sent.submitted, 2, 'only the manufacturer\'s products');
+  const reqs = claude.batches[0].requests;
+  assert.deepEqual(reqs.map(r => r.custom_id), ['p0', 'p1']);
+  assert.match(reqs[0].params.messages[0].content, /Model \/ part number: NZ-100/);
+  assert.deepEqual(reqs[0].params.tools.map(t => t.type), ['web_search_20260209', 'web_fetch_20260209']);
+  assert.deepEqual(reqs[0].params.tools[0].blocked_domains, ['classicfireplace.ca']);
+  assert.equal(reqs[0].params.model, 'claude-opus-5-5');
+  assert.equal(ctx.webPriceCheck().waiting, true, 'batch not finished yet');
+  claude.status = 'ended';
+  const text = 'I found it. {"official":{"price":2249,"url":"https://www.napoleon.com/en/ca/x-nz-100","note":"MSRP"},"competitors":[{"seller":"Barbecues Galore","price":2099,"url":"https://bg.ca/nz","sale":true},{"seller":"Other","price":2299,"url":"https://o.ca","sale":false}],"confidence":"high","notes":""}';
+  claude.answers = { p0: { type: 'succeeded', message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] } }, p1: { type: 'errored', error: { type: 'overloaded_error' } } };
+  mails = [];
+  const got = ctx.webPriceCheck();
+  assert.deepEqual({ ...got }, { collected: 2, found: 1, flagged: 1 });
+  const [fp, logs] = rows('Web Prices');
+  assert.deepEqual([fp.SKU, fp['Official Price'], fp['Lowest Competitor'], fp['Lowest Competitor Price'], fp['Other Competitors']], ['FP-100', 2249, 'Barbecues Galore (sale)', 2099, 'Other 2299.00']);
+  assert.equal(fp.Flag, 'Shopify 2199.00 vs official 2249.00; Striven 2199.00 vs official 2249.00; Barbecues Galore 2099.00 is below our 2199.00');
+  assert.match(logs.Flag, /Not checked: errored/);
+  assert.match(mails[0].body, /FP-100 .*Barbecues Galore 2099.00 is below our 2199.00/);
+  assert.equal(ctx.webPriceCheck().waiting, true, 'next batch only after ~a day');
+  props.WEB_PRICE_LAST_SUBMIT = '0';
+  ctx.webPriceCheck();
+  assert.deepEqual(claude.batches[1].requests.map(r => r.params.messages[0].content.match(/SKU: (\S+)/)[1]), ['LOG-1'], 'checked products wait 30 days; failed ones retry');
 });
 
 /* ================= Feature 2: order sync ================= */

@@ -6,7 +6,8 @@ function onOpen() {
       .addItem('Build variance (Shopify below Striven)', 'buildVariance')
       .addItem('Push ticked prices to Shopify', 'pushApprovedPrices')
       .addSeparator()
-      .addItem('Check manufacturer websites (notify only)', 'checkManufacturerPrices'))
+      .addItem('Check manufacturer websites (notify only)', 'checkManufacturerPrices')
+      .addItem('Web price check: send / collect now (Claude web search)', 'webPriceCheckNow'))
     .addSubMenu(SpreadsheetApp.getUi().createMenu('Order Sync')
       .addItem('Sync orders now', 'syncOrders')
       .addItem('Re-apply contact & addresses (selected DONE row)', 'reapplyContactAndAddresses')
@@ -21,16 +22,18 @@ function onOpen() {
 /**
  * Creates the sheets and the schedule:
  *   Variance  daily 6–7am    Manufacturer websites  weekly, Monday 5–6am    Order sync  every hour
+ *   Web price check  hourly (sends one batch a day, collects results) — only when ANTHROPIC_API_KEY is set
  */
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss.getSheetByName(SHEETS.MFR_SITES)) writeSheet_(SHEETS.MFR_SITES, MFR_SITE_HEADERS, []);
   if (!ss.getSheetByName(SHEETS.ORDERS)) writeSheet_(SHEETS.ORDERS, ORDER_HEADERS, []);
-  const handlers = ['buildVariance', 'checkManufacturerPrices', 'syncOrders'];
+  const handlers = ['buildVariance', 'checkManufacturerPrices', 'syncOrders', 'webPriceCheck'];
   ScriptApp.getProjectTriggers().forEach(function (t) { if (handlers.indexOf(t.getHandlerFunction()) !== -1) ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('buildVariance').timeBased().everyDays(1).atHour(6).create();
   ScriptApp.newTrigger('checkManufacturerPrices').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(5).create();
   ScriptApp.newTrigger('syncOrders').timeBased().everyHours(1).create();
+  if (secret_('ANTHROPIC_API_KEY')) ScriptApp.newTrigger('webPriceCheck').timeBased().everyHours(1).create();
   log_('Setup complete. Order mode: ' + CONFIG.ORDER_MODE);
 }
 
@@ -77,6 +80,11 @@ function selfTest() {
   });
   check('Striven locations tab "' + CONFIG.STRIVEN_LOCATIONS_TAB + '"', function () {
     return columns(CONFIG.STRIVEN_LOCATIONS_TAB, [['CustomerNumber', 'Customer Number', 'CustomerId'], ['AddressFullAddress', 'Address 1'], ['AddressZip', 'Postal Code']]);
+  });
+  check('Claude API key (web price check)', function () {
+    if (!secret_('ANTHROPIC_API_KEY')) return 'not set — web price check is off';
+    claude_('get', '/v1/models/' + CONFIG.WEB_PRICE_MODEL);
+    return 'works (' + CONFIG.WEB_PRICE_MODEL + ')';
   });
   check('Order mode', function () { return CONFIG.ORDER_MODE + (CONFIG.ORDER_MODE === 'LIVE' ? ' (creates customers and sales orders!)' : ' (writes nothing)'); });
 

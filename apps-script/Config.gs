@@ -21,7 +21,8 @@ const SECRET_NAMES = {
   STRIVEN_CLIENT_ID: ['Striven_CLIENT_ID', 'STRIVEN_CLIENT_ID', 'CLIENT_ID'],
   STRIVEN_CLIENT_SECRET: ['Striven_CLIENT_SECRET', 'STRIVEN_CLIENT_SECRET', 'CLIENT_SECRET'],
   STRIVEN_ACCESS_TOKEN: ['STRIVEN_ACCESS_TOKEN'],
-  STRIVEN_BASE_URL: ['STRIVEN_BASE_URL']
+  STRIVEN_BASE_URL: ['STRIVEN_BASE_URL'],
+  ANTHROPIC_API_KEY: ['ANTHROPIC_API_KEY', 'CLAUDE_API_KEY']
 };
 
 const CONFIG = {
@@ -42,7 +43,16 @@ const CONFIG = {
   PRICE_TOLERANCE: 0.01,             // Shopify is raised only when more than this below Striven
   MFR_RECHECK_DAYS: 7,               // re-read a manufacturer page after this many days
   MFR_PAGES_PER_RUN: 80,
-  MFR_LIST_PAGES_MAX: 60,            // "find:" sites: most listing pages read per source (page=0,1,2… until no new products)
+  MFR_LIST_PAGES_MAX: 60,
+  // Web price check (Claude + web search): official Canadian page and competitor prices, per product.
+  WEB_PRICE_MANUFACTURERS: ['Wolf Steel Ltd.'],   // Striven Manufacturer names to check (Wolf Steel = Napoleon)
+  WEB_PRICE_PER_RUN: 25,             // products per daily batch, most expensive first
+  WEB_PRICE_RECHECK_DAYS: 30,        // re-check a product after this many days
+  WEB_PRICE_UNDERCUT_PCT: 2,         // flag when a competitor is this % or more below our Shopify price
+  WEB_PRICE_MODEL: 'claude-opus-5-5',
+  WEB_PRICE_EFFORT: 'medium',
+  WEB_PRICE_MAX_SEARCHES: 5,         // web searches per product (US$10 per 1,000 searches)
+  WEB_PRICE_EXCLUDE_DOMAINS: ['classicfireplace.ca'],  // our own sites are not competitors            // "find:" sites: most listing pages read per source (page=0,1,2… until no new products)
   MAX_PRICE_PUSHES_PER_RUN: 50,
 
   // Feature 2 — order sync
@@ -75,6 +85,7 @@ const SHEETS = {
   MFR_SITES: 'Manufacturer Sites',
   MFR_PRICES: 'Manufacturer Prices',
   MFR_LINKS: 'Manufacturer Links',
+  WEB_PRICES: 'Web Prices',
   NEW_CUSTOMERS: 'Created Customers',
   VARIANCE: 'Variance',
   ORDERS: 'Orders',

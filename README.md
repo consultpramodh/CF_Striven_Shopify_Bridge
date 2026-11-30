@@ -62,3 +62,18 @@ These came from searching the manufacturers' own Canadian sites (2026-11-30). Th
 | ~~TRAEGER PELLET GRILLS CANADA INC~~ | removed | | The search page showed the same $179.99 for every product; not usable. |
 
 Other high-volume manufacturers in Striven (The Foundry, National Energy Equipment, Valor, Powrmatic, Ortal, Crown Verity, Urban Hearth, Lynx, Stûv, Solas, Dimplex, Eno) don't publish online prices on their own sites; they sell through dealers. Leave them out; the variance check against Striven MAP still covers them.
+
+### Web price check (Claude + web search)
+
+Napoleon's site can't be read reliably page by page, so for each product the script asks Claude (`claude-opus-5-5` with the web search and web fetch tools) to find:
+- the **official Canadian price** on the manufacturer's site, and
+- up to five **Canadian competitors'** prices (classicfireplace.ca is excluded).
+
+Claude must use the exact model code and read every price from a page it found; it answers `null` when no price is shown.
+
+- **Which products:** Shopify products whose Striven Manufacturer is in `CONFIG.WEB_PRICE_MANUFACTURERS` (default `Wolf Steel Ltd.`), most expensive first. Each product is re-checked every 30 days (`WEB_PRICE_RECHECK_DAYS`).
+- **When:** `webPriceCheck` runs hourly. Once a day it sends the next 25 products (`WEB_PRICE_PER_RUN`) as one Message Batch (half the token price, no timeouts), and a later run collects the answers. **Price Sync → Web price check: send / collect now** does the same on demand.
+- **Results:** the **Web Prices** tab holds the official price and link, the lowest competitor (and the others), confidence and notes. **Flag** lists any Shopify or Striven price that differs from the official price, and any competitor at least 2% below our Shopify price. Flagged products are emailed. It never changes prices.
+- **Setup:** add Script Property `ANTHROPIC_API_KEY` (an Anthropic API key from console.anthropic.com), then run **Setup** again to add the hourly trigger. **Self-test** checks the key.
+- **Cost (estimate):** about US$0.10–0.15 per product (up to 5 searches at US$10 per 1,000, plus tokens at batch prices), so roughly US$2.50–4 a day at 25 products. Lower `WEB_PRICE_PER_RUN` or `WEB_PRICE_MAX_SEARCHES`, or set `WEB_PRICE_EFFORT: 'low'`, to spend less.
+- Products Claude couldn't answer (error, declined, or no JSON) show `Not checked: …` and are retried next time.
