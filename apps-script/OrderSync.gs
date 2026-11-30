@@ -161,8 +161,7 @@ function processOrder_(t, r, data) {
     customerId: customerId, customerHow: how, soNumber: soNumber, soId: soId, type: ex.type.name, rep: ex.salesRep ? ex.salesRep.name : '',
     lines: lines.map(function (l) { return { qty: l.qty, description: l.description, price: l.price }; }), status: STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID], contactName: '',
     pretax: subtotal, total: money_(r['Total']), contactId: contact.id,
-    billTo: [bill.address1, bill.city, bill.provinceCode, postal_(bill.zip)].filter(Boolean).join(', '),
-    shipTo: isPickup_(o) ? 'Pickup' : [ship.address1, ship.city, ship.provinceCode, postal_(ship.zip)].filter(Boolean).join(', '),
+    billTo: fmtAddress_(bill), shipTo: isPickup_(o) ? 'Pickup' : fmtAddress_(ship),
     partiesMissing: parties.missing
   };
 }
@@ -179,7 +178,7 @@ function emailCreatedOrders_(created, problems, subjectPrefix) {
 function orderText_(c) {
   return ['Shopify ' + c.shopifyOrder + ' → Striven SO ' + c.soNumber + (soLink_(c) ? ' (' + soLink_(c) + ')' : ''),
     'Customer: ' + c.customerName + ' (Striven ' + c.customerId + ', ' + c.customerHow + ')' + (customerLink_(c) ? ' ' + customerLink_(c) : ''),
-    'Contact: ' + [c.contactName, c.email, c.phone].filter(Boolean).join(', '),
+    'Contact: ' + [c.email, fmtPhone_(c.phone)].filter(Boolean).join(', '),
     'Bill to: ' + (c.billTo || '-'), 'Ship to: ' + (c.shipTo || '-'),
     'Order: ' + [c.type, c.status, c.rep && 'rep ' + c.rep].filter(Boolean).join(', ')]
     .concat(c.lines.map(function (l) { return '  ' + l.qty + ' × ' + l.description + ' @ ' + l.price.toFixed(2); }))
@@ -193,6 +192,17 @@ function strivenLink_(pathTemplate, id) {
 }
 function soLink_(c) { return strivenLink_(CONFIG.STRIVEN_SO_PATH || '/next/crm#/sales-orders/{id}', c.soId); }
 function customerLink_(c) { return strivenLink_(CONFIG.STRIVEN_CUSTOMER_PATH || '/next/crm#/customers/{id}', c.customerId); }
+
+/** "691 Maclean Drive #210, Timmins, ON P4N 7W6" from a Shopify address. */
+function fmtAddress_(a) {
+  if (!a || !a.address1) return '';
+  const unit = String(a.address2 || '').trim();
+  const street = String(a.address1).trim() + (unit ? (/^\d+[A-Za-z]?$/.test(unit) ? ' #' + unit : ', ' + unit) : '');
+  return [street, String(a.city || '').trim(), [a.provinceCode, postal_(a.zip)].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+}
+
+/** "(705) 951-0476" for a North American number; otherwise as given. */
+function fmtPhone_(v) { const d = phone_(v); return d ? formatPhone_(d) : String(v || '').trim(); }
 
 function esc_(v) { return String(v === null || v === undefined ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function cad_(n) { return '$' + Number(n || 0).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
@@ -210,6 +220,16 @@ function ordersHtml_(created, problems) {
   const a = function (href, label, bold) {
     return href ? '<a href="' + esc_(href) + '" style="color:' + C.red + ';text-decoration:none;' + (bold ? 'font-weight:700;' : '') + '">' + label + '</a>' : label;
   };
+  // Explicit, quiet links so mail apps don't add their own blue underlined ones.
+  const quiet = function (href, label) { return '<a href="' + esc_(href) + '" style="color:' + C.text + ';text-decoration:none;">' + esc_(label) + '</a>'; };
+  const addr = function (t) { return !t ? '—' : t === 'Pickup' ? 'Pickup' : quiet('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(t), t); };
+  const contactLine = function (c) {
+    const parts = [];
+    if (c.contactName && String(c.contactName).trim().toLowerCase() !== String(c.customerName).trim().toLowerCase()) parts.push(esc_(c.contactName));
+    if (c.email) parts.push(quiet('mailto:' + c.email, c.email));
+    if (c.phone) parts.push(quiet('tel:+1' + phone_(c.phone), fmtPhone_(c.phone)));
+    return parts.join(' &nbsp;·&nbsp; ') || '—';
+  };
   const block = function (c, i) {
     const link = soLink_(c), custLink = customerLink_(c);
     const items = c.lines.map(function (l) {
@@ -226,11 +246,11 @@ function ordersHtml_(created, problems) {
       '</tr></table>' +
       '<div style="font-size:14px;color:' + C.muted + ';margin-top:4px;">' + a(custLink, esc_(c.customerName)) + esc_('  ·  ' + [c.total !== null && c.total !== undefined ? cad_(c.total) : '', c.shipTo === 'Pickup' ? 'Pickup' : 'Delivery'].filter(Boolean).join('  ·  ')) + '</div>' +
       '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:16px;">' +
-        kv('Customer', a(custLink, esc_(c.customerName), true) + ' <span style="color:' + C.muted + ';font-size:12px;">(#' + esc_(c.customerId) + ', ' + esc_(c.customerHow) + ')</span>') +
+        kv('Customer', a(custLink, esc_(c.customerName), true) + ' <span style="color:' + C.muted + ';font-size:12px;">#' + esc_(c.customerId) + '</span>') +
         kv('Sales order', a(link, 'SO ' + esc_(c.soNumber), true) + ' <span style="color:' + C.muted + ';font-size:12px;">(' + esc_(STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] || c.status || '') + ')</span>') +
-        kv('Contact', esc_([c.contactName, c.email, c.phone].filter(Boolean).join(' · ') || '—')) +
-        kv('Bill to', esc_(c.billTo || '—')) +
-        kv('Ship to', esc_(c.shipTo || '—')) +
+        kv('Contact', contactLine(c)) +
+        kv('Bill to', addr(c.billTo)) +
+        kv('Ship to', addr(c.shipTo)) +
         kv('Order', esc_([c.type, c.status, c.rep].filter(Boolean).join(' · '))) +
       '</table>' +
       '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:18px;">' +
@@ -297,8 +317,7 @@ function orderSummaryFromStriven_(r) {
     customerName: (so.customer && so.customer.name) || customerName_(o), customerId: (so.customer && so.customer.id) || r['Striven Customer'],
     customerHow: String(r['Customer Match'] || '').split(';')[0],
     contactName: named('contact'), email: o.email || '', phone: o.phone || ship.phone || bill.phone || '',
-    billTo: (named('billToLocation') ? named('billToLocation') + ' — ' : '') + [bill.address1, bill.city, bill.provinceCode, postal_(bill.zip)].filter(Boolean).join(', '),
-    shipTo: isPickup_(o) ? 'Pickup' : (named('shipToLocation') ? named('shipToLocation') + ' — ' : '') + [ship.address1, ship.city, ship.provinceCode, postal_(ship.zip)].filter(Boolean).join(', '),
+    billTo: fmtAddress_(bill), shipTo: isPickup_(o) ? 'Pickup' : fmtAddress_(ship),
     type: named('type'), status: named('status'), rep: named('salesRep'),
     lines: lines, pretax: lines.reduce(function (s, l) { return s + l.qty * l.price; }, 0), total: money_(r['Total']),
     partiesMissing: missing

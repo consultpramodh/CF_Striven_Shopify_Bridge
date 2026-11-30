@@ -687,8 +687,12 @@ test('Each sync run emails one formatted summary (HTML + text) of the orders it 
   assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001"/);
   assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/customers\/7001"[^>]*>Ann Smith</);
   assert.match(mail.body, /Customer: Ann Smith \(Striven 7001, matched by email\) https:\/\/acme\.striven\.com\/next\/crm#\/customers\/7001/);
+  assert.equal(ctx.fmtAddress_({ address1: '691 Maclean Drive', address2: '210', city: 'Timmins', provinceCode: 'ON', zip: 'p4n7w6' }), '691 Maclean Drive #210, Timmins, ON P4N 7W6');
+  assert.equal(ctx.fmtPhone_('+17059510476'), '(705) 951-0476');
   assert.match(mail.htmlBody, /Ann Smith/);
-  assert.match(mail.htmlBody, /1 King St, Toronto, ON, M5H 1A1/);
+  assert.match(mail.htmlBody, /1 King St, Toronto, ON M5H 1A1/);
+  assert.match(mail.htmlBody, /google\.com\/maps\/search/);
+  assert.match(mail.htmlBody, /href="mailto:ann@example\.com" style="color:#222222;text-decoration:none;"/);
   assert.match(mail.htmlBody, /\$2,000\.00/);
   assert.match(mail.htmlBody, /Needs attention/);
   assert.match(mail.htmlBody, /border-top:3px solid #b42b2f/, 'Classic Fireplace header');
