@@ -195,7 +195,7 @@ const ctx = {
   Utilities: { sleep() {}, base64Encode: s => Buffer.from(s).toString('base64'),
     formatDate: (d, tz, f) => { const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); return f.replace("yyyy-MM-dd", p).replace(/'/g, ''); } },
   UrlFetchApp: { fetch, fetchAll: reqs => reqs.map(r => fetch(r.url, r)) },
-  MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }) },
+  MailApp: { sendEmail: (to, subject, body) => mails.push(typeof to === 'object' ? to : { to, subject, body }) },
   ScriptApp: { WeekDay: { MONDAY: 'MONDAY' }, getProjectTriggers: () => triggers.map(h => ({ getHandlerFunction: () => h })), deleteTrigger: t => { triggers = triggers.filter(h => h !== t.getHandlerFunction()); },
     newTrigger: h => { const b = { timeBased: () => b, after: () => b, everyDays: () => b, atHour: () => b, everyMinutes: () => b, everyHours: () => { hourly.push(h); return b; }, onWeekDay: () => b, create: () => triggers.push(h) }; return b; } }
 };
@@ -673,21 +673,45 @@ test('A DONE row set back to NEW never creates a second sales order', () => {
   assert.match(rows('Orders')[0].Message, /Already has Striven SO 30001; not creating another/);
 });
 
-test('Each sync run emails one summary of the sales orders it created, plus problems', () => {
+test('Each sync run emails one formatted summary (HTML + text) of the orders it created, plus problems', () => {
   live(); ctx.CONFIG.STRIVEN_WEB_URL = 'https://acme.striven.com';
   order({ shippingAddress: { name: 'Ann', address1: '1 King St', city: 'Toronto', provinceCode: 'ON', zip: 'm5h1a1', countryCodeV2: 'CA' } });
-  order({ name: '#3001', lineItems: { nodes: [{ sku: 'NOPE', name: 'X', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '1' } } }] } });
+  order({ name: '#3001', lineItems: { nodes: [{ sku: 'NO<PE>', name: 'X', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '1' } } }] } });
   mails = [];
   ctx.syncOrders();
   assert.equal(mails.length, 1);
   const mail = mails[0];
+  assert.equal(mail.to, 'ops@example.com');
   assert.match(mail.subject, /1 Shopify order\(s\) created in Striven, 1 need attention/);
-  assert.match(mail.body, /Shopify #\d+  →  Striven SO 30001  \(https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001\)/);
-  assert.match(mail.body, /Customer:  Ann Smith \(Striven 7001, matched by email\)/);
-  assert.match(mail.body, /Ship to:   1 King St, Toronto, ON, M5H 1A1/);
-  assert.match(mail.body, /1 × Fireplace @ 2000.00/);
-  assert.match(mail.body, /Needs attention:\n  #3001: Unmatched: NOPE/);
+  assert.match(mail.body, /Striven SO 30001 \(https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001\)/);
+  assert.match(mail.htmlBody, /Open in Striven/);
+  assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001"/);
+  assert.match(mail.htmlBody, /Ann Smith/);
+  assert.match(mail.htmlBody, /1 King St, Toronto, ON, M5H 1A1/);
+  assert.match(mail.htmlBody, /\$2,000\.00/);
+  assert.match(mail.htmlBody, /Needs attention \(1\)/);
+  assert.ok(mail.htmlBody.includes('NO&lt;PE&gt;') && !mail.htmlBody.includes('NO<PE>'), 'order data is HTML-escaped');
   ctx.CONFIG.STRIVEN_WEB_URL = '';
+  fs.writeFileSync(path.join(require('os').tmpdir(), 'ssb-email-preview.html'), mail.htmlBody);
+});
+
+test('Test email for a DONE row is built from Striven\'s sales order and the Shopify order', () => {
+  live(); striven.soIgnoresPartiesOnCreate = true; striven.noUpdateKeep = true; order();
+  ctx.syncOrders();
+  const soId = Object.keys(striven.soRecords)[0];
+  Object.assign(striven.soRecords[soId], { customer: { id: 7001, name: 'Ann Smith' }, type: { id: 8, name: 'Fireplace' }, status: { id: 22, name: 'Approved' },
+    salesRep: { id: 42, name: 'Owner Person' }, contact: { id: 300, name: 'Ann S' }, billToLocation: { id: 100, name: 'Main' }, shipToLocation: null,
+    lineItems: [{ item: { id: 501, name: 'Fireplace' }, description: 'Fireplace', qty: 1, price: 2000 }, { item: { id: 502 }, description: 'Logs', qty: 2, price: 25 }] });
+  ss.getActiveRange = () => ({ getRow: () => 2 }); ctx.SpreadsheetApp.getUi = () => ({ alert: (m) => { striven.alerted = m; } });
+  mails = []; const created = striven.salesOrders.length;
+  ctx.sendTestOrderEmail();
+  assert.equal(mails.length, 1);
+  assert.match(mails[0].subject, /^\[Shopify-Striven\] TEST: 1 Shopify order/);
+  assert.match(mails[0].htmlBody, /Owner Person/);
+  assert.match(mails[0].htmlBody, /Striven did not keep: shipToLocation/);
+  assert.match(mails[0].htmlBody, /\$2,050\.00/);
+  assert.match(striven.alerted, /Test email sent/);
+  assert.equal(striven.salesOrders.length, created, 'read-only: nothing created');
 });
 
 console.log('TOTAL ' + passed + ' passed');

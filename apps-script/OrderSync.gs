@@ -75,11 +75,7 @@ function processOrder_(t, r, data) {
   if (String(r['Striven SO'] || '').trim()) {
     return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Already has Striven SO ' + r['Striven SO'] + '; not creating another. To fix its contact/addresses use "Re-apply contact & addresses". To really create a new order, clear "Striven SO" first.', 'Updated': new Date() });
   }
-  const o = shopify_('query($id: ID!) { order(id: $id) { id name createdAt email phone note cancelledAt ' +
-    'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
-    'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
-    'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } shippingLines(first: 5) { nodes { title } } ' +
-    'lineItems(first: 100) { nodes { sku name currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: r['Order ID'] }).order;
+  const o = fetchShopifyOrder_(r['Order ID']);
   if (!o || o.cancelledAt) return updateRow_(t, r, { 'Status': 'SKIPPED', 'Message': 'Cancelled in Shopify.', 'Updated': new Date() });
 
   // Lines → Striven items by SKU.
@@ -163,7 +159,7 @@ function processOrder_(t, r, data) {
   return {
     shopifyOrder: o.name, customerName: customerName_(o), email: o.email || '', phone: o.phone || ship.phone || '',
     customerId: customerId, customerHow: how, soNumber: soNumber, soId: soId, type: ex.type.name, rep: ex.salesRep ? ex.salesRep.name : '',
-    lines: lines.map(function (l) { return l.qty + ' × ' + l.description + ' @ ' + l.price.toFixed(2); }),
+    lines: lines.map(function (l) { return { qty: l.qty, description: l.description, price: l.price }; }), status: STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID], contactName: '',
     pretax: subtotal, total: money_(r['Total']), contactId: contact.id,
     billTo: [bill.address1, bill.city, bill.provinceCode, postal_(bill.zip)].filter(Boolean).join(', '),
     shipTo: isPickup_(o) ? 'Pickup' : [ship.address1, ship.city, ship.provinceCode, postal_(ship.zip)].filter(Boolean).join(', '),
@@ -172,26 +168,139 @@ function processOrder_(t, r, data) {
 }
 
 /** One email per sync run: every sales order created, then anything that needs attention. */
-function emailCreatedOrders_(created, problems) {
-  const base = String(CONFIG.STRIVEN_WEB_URL || '').replace(/\/+$/, '');
-  const blocks = created.map(function (c) {
-    return [
-      'Shopify ' + c.shopifyOrder + '  →  Striven SO ' + c.soNumber + (base && c.soId ? '  (' + base + '/next/crm#/sales-orders/' + c.soId + ')' : ''),
-      '  Customer:  ' + c.customerName + ' (Striven ' + c.customerId + ', ' + c.customerHow + ')',
-      '  Contact:   ' + [c.email, c.phone].filter(Boolean).join(', ') + (c.contactId ? '  [contact ' + c.contactId + ']' : ''),
-      '  Bill to:   ' + (c.billTo || '-'),
-      '  Ship to:   ' + (c.shipTo || '-'),
-      '  Order:     ' + c.type + ', Approved, rep ' + (c.rep || '-'),
-      '  Lines:',
-      c.lines.map(function (l) { return '    ' + l; }).join('\n'),
-      '  Pre-tax ' + c.pretax.toFixed(2) + (c.total !== null ? ', Shopify total ' + c.total.toFixed(2) : ''),
-      c.partiesMissing && c.partiesMissing.length ? '  ⚠ Striven did not keep: ' + c.partiesMissing.join(', ') : ''
-    ].filter(Boolean).join('\n');
-  });
-  const lines = blocks.concat(problems.length ? ['Needs attention:'].concat(problems.map(function (p) { return '  ' + p; })) : []);
-  notify_(created.length + ' Shopify order(s) created in Striven' + (problems.length ? ', ' + problems.length + ' need attention' : ''), lines);
+function emailCreatedOrders_(created, problems, subjectPrefix) {
+  if (!CONFIG.NOTIFY_EMAILS) { log_('Order summary not emailed (CONFIG.NOTIFY_EMAILS is blank).'); return; }
+  const subject = '[Shopify-Striven] ' + (subjectPrefix || '') + created.length + ' Shopify order(s) created in Striven' + (problems.length ? ', ' + problems.length + ' need attention' : '');
+  const text = created.map(orderText_).join('\n\n') + (problems.length ? '\n\nNeeds attention:\n' + problems.map(function (p) { return '  ' + p; }).join('\n') : '');
+  MailApp.sendEmail({ to: CONFIG.NOTIFY_EMAILS, subject: subject, body: text, htmlBody: ordersHtml_(created, problems) });
+  log_(subject);
 }
 
+function orderText_(c) {
+  return ['Shopify ' + c.shopifyOrder + ' → Striven SO ' + c.soNumber + (soLink_(c) ? ' (' + soLink_(c) + ')' : ''),
+    'Customer: ' + c.customerName + ' (Striven ' + c.customerId + ', ' + c.customerHow + ')',
+    'Contact: ' + [c.contactName, c.email, c.phone].filter(Boolean).join(', '),
+    'Bill to: ' + (c.billTo || '-'), 'Ship to: ' + (c.shipTo || '-'),
+    'Order: ' + [c.type, c.status, c.rep && 'rep ' + c.rep].filter(Boolean).join(', ')]
+    .concat(c.lines.map(function (l) { return '  ' + l.qty + ' × ' + l.description + ' @ ' + l.price.toFixed(2); }))
+    .concat(['Pre-tax ' + c.pretax.toFixed(2) + (c.total !== null && c.total !== undefined ? ', Shopify total ' + c.total.toFixed(2) : '')])
+    .concat(c.partiesMissing && c.partiesMissing.length ? ['Striven did not keep: ' + c.partiesMissing.join(', ')] : []).join('\n');
+}
+
+function soLink_(c) {
+  const base = String(CONFIG.STRIVEN_WEB_URL || '').replace(/\/+$/, '');
+  return base && c.soId ? base + '/next/crm#/sales-orders/' + c.soId : '';
+}
+
+function esc_(v) { return String(v === null || v === undefined ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function cad_(n) { return '$' + Number(n || 0).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+/** Email-safe HTML (inline styles, tables) for the run summary. */
+function ordersHtml_(created, problems) {
+  const font = 'font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;';
+  const label = 'padding:6px 12px 6px 0;color:#6b7280;font-size:13px;vertical-align:top;white-space:nowrap;width:90px;';
+  const value = 'padding:6px 0;color:#111827;font-size:14px;vertical-align:top;';
+  const row = function (l, v) { return '<tr><td style="' + label + '">' + l + '</td><td style="' + value + '">' + v + '</td></tr>'; };
+  const card = function (c) {
+    const link = soLink_(c);
+    const lines = c.lines.map(function (l, i) {
+      const bg = i % 2 ? '#ffffff' : '#f9fafb';
+      return '<tr style="background:' + bg + '"><td style="padding:8px;font-size:13px;color:#374151;text-align:center;">' + esc_(l.qty) + '</td>' +
+        '<td style="padding:8px;font-size:13px;color:#111827;">' + esc_(l.description) + '</td>' +
+        '<td style="padding:8px;font-size:13px;color:#374151;text-align:right;white-space:nowrap;">' + cad_(l.price) + '</td>' +
+        '<td style="padding:8px;font-size:13px;color:#111827;text-align:right;white-space:nowrap;">' + cad_(l.qty * l.price) + '</td></tr>';
+    }).join('');
+    const warn = c.partiesMissing && c.partiesMissing.length
+      ? '<div style="margin-top:12px;padding:10px 12px;background:#fef3c7;border:1px solid #f59e0b;border-radius:6px;font-size:13px;color:#92400e;">Striven did not keep: ' + esc_(c.partiesMissing.join(', ')) + '</div>' : '';
+    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;margin:0 0 16px;">' +
+      '<tr><td style="padding:16px 20px;border-bottom:1px solid #e5e7eb;">' +
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>' +
+        '<td style="' + font + 'font-size:16px;font-weight:600;color:#111827;">Shopify ' + esc_(c.shopifyOrder) + ' &rarr; Striven SO ' + esc_(c.soNumber) + '</td>' +
+        (link ? '<td align="right"><a href="' + esc_(link) + '" style="' + font + 'display:inline-block;padding:8px 14px;background:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:6px;font-size:13px;font-weight:600;">Open in Striven</a></td>' : '') +
+        '</tr></table></td></tr>' +
+      '<tr><td style="padding:12px 20px;' + font + '"><table role="presentation" cellpadding="0" cellspacing="0">' +
+        row('Customer', '<strong>' + esc_(c.customerName) + '</strong> <span style="color:#6b7280;">· Striven ' + esc_(c.customerId) + ' · ' + esc_(c.customerHow) + '</span>') +
+        row('Contact', esc_([c.contactName, c.email, c.phone].filter(Boolean).join(' · ') || '-')) +
+        row('Bill to', esc_(c.billTo || '-')) +
+        row('Ship to', esc_(c.shipTo || '-')) +
+        row('Order', esc_([c.type, c.status, c.rep && 'Rep: ' + c.rep].filter(Boolean).join(' · '))) +
+      '</table>' +
+      '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;border-collapse:collapse;' + font + '">' +
+        '<tr style="background:#f3f4f6;"><th style="padding:8px;font-size:12px;color:#6b7280;text-align:center;width:48px;">Qty</th><th style="padding:8px;font-size:12px;color:#6b7280;text-align:left;">Item</th>' +
+        '<th style="padding:8px;font-size:12px;color:#6b7280;text-align:right;">Price</th><th style="padding:8px;font-size:12px;color:#6b7280;text-align:right;">Amount</th></tr>' + lines +
+        '<tr><td colspan="3" style="padding:10px 8px 2px;font-size:13px;color:#6b7280;text-align:right;">Pre-tax</td><td style="padding:10px 8px 2px;font-size:14px;font-weight:600;color:#111827;text-align:right;">' + cad_(c.pretax) + '</td></tr>' +
+        (c.total !== null && c.total !== undefined ? '<tr><td colspan="3" style="padding:2px 8px;font-size:13px;color:#6b7280;text-align:right;">Shopify total (incl. tax)</td><td style="padding:2px 8px;font-size:14px;color:#111827;text-align:right;">' + cad_(c.total) + '</td></tr>' : '') +
+      '</table>' + warn + '</td></tr></table>';
+  };
+  const attention = problems.length
+    ? '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;margin:0 0 16px;"><tr><td style="padding:14px 20px;' + font + '">' +
+      '<div style="font-size:15px;font-weight:600;color:#991b1b;margin-bottom:6px;">Needs attention (' + problems.length + ')</div>' +
+      problems.map(function (p) { return '<div style="font-size:13px;color:#7f1d1d;padding:4px 0;">' + esc_(p) + '</div>'; }).join('') + '</td></tr></table>' : '';
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getUrl();
+  return '<div style="background:#f3f4f6;padding:24px 12px;' + font + '"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">' +
+    '<tr><td style="padding:0 0 16px;"><div style="font-size:20px;font-weight:700;color:#111827;">Shopify &rarr; Striven</div>' +
+    '<div style="font-size:14px;color:#4b5563;margin-top:4px;">' + created.length + ' sales order' + (created.length === 1 ? '' : 's') + ' created' + (problems.length ? ' · ' + problems.length + ' need attention' : '') + '</div></td></tr>' +
+    '<tr><td>' + attention + created.map(card).join('') + '</td></tr>' +
+    '<tr><td style="padding:8px 0;font-size:12px;color:#6b7280;">Sent by the Shopify ↔ Striven bridge · <a href="' + esc_(sheet) + '" style="color:#1d4ed8;">Open the Orders sheet</a></td></tr>' +
+    '</table></div>';
+}
+
+/**
+ * Menu: sends the order email for the selected DONE row, built from the real records — the Shopify order and
+ * the sales order as Striven has it now (so it also shows whether contact and addresses are on it). Read-only.
+ */
+function sendTestOrderEmail() {
+  const t = readSheet_(SHEETS.ORDERS);
+  const rowNum = SpreadsheetApp.getActiveSpreadsheet().getActiveRange().getRow();
+  const r = t.rows.filter(function (x) { return x.row === rowNum; })[0];
+  if (!r || r['Status'] !== 'DONE' || !r['Striven SO']) throw new Error('Select a DONE row in "' + SHEETS.ORDERS + '" first.');
+  if (!CONFIG.NOTIFY_EMAILS) throw new Error('Set CONFIG.NOTIFY_EMAILS first.');
+  emailCreatedOrders_([orderSummaryFromStriven_(r)], [], 'TEST: ');
+  SpreadsheetApp.getUi().alert('Test email sent to ' + CONFIG.NOTIFY_EMAILS + ' for Shopify ' + r['Shopify Order'] + ' / Striven SO ' + r['Striven SO'] + '.');
+}
+
+/** Summary of a created order, read from Striven (sales order) and Shopify (order). */
+function orderSummaryFromStriven_(r) {
+  const msg = String(r['Message'] || '');
+  let soId = Number((/SO id (\d+)/.exec(msg) || [])[1]);
+  if (!soId) {
+    const found = striven_('post', '/v1/sales-orders/search', { PageIndex: 0, PageSize: 2, Number: String(r['Striven SO']), CustomerId: Number(r['Striven Customer']) }) || {};
+    const hits = found.data || found.Data || [];
+    if (hits.length !== 1) throw new Error('Could not find Striven sales order ' + r['Striven SO'] + '.');
+    soId = Number(hits[0].id || hits[0].Id);
+  }
+  const so = striven_('get', '/v1/sales-orders/' + soId) || {};
+  const o = fetchShopifyOrder_(r['Order ID']);
+  const bill = o.billingAddress || o.shippingAddress || {}, ship = o.shippingAddress || bill;
+  const lines = (so.lineItems || []).map(function (l) {
+    return { qty: Number(l.qty || l.Qty || 0), description: String(l.description || l.Description || (l.item && l.item.name) || ''), price: Number(l.price || l.Price || 0) };
+  });
+  const want = { contact: Number((/contact (\d+)/.exec(msg) || [])[1]), billToLocation: Number((/bill-to (\d+)/.exec(msg) || [])[1]), shipToLocation: Number((/ship-to (\d+)/.exec(msg) || [])[1]) };
+  const missing = Object.keys(want).filter(function (f) { return want[f] && Number((so[f] || {}).id) !== want[f]; });
+  const named = function (f) { return so[f] && so[f].name ? so[f].name : ''; };
+  return {
+    shopifyOrder: r['Shopify Order'], soNumber: so.orderNumber || r['Striven SO'], soId: soId,
+    customerName: (so.customer && so.customer.name) || customerName_(o), customerId: (so.customer && so.customer.id) || r['Striven Customer'],
+    customerHow: String(r['Customer Match'] || '').split(';')[0],
+    contactName: named('contact'), email: o.email || '', phone: o.phone || ship.phone || bill.phone || '',
+    billTo: (named('billToLocation') ? named('billToLocation') + ' — ' : '') + [bill.address1, bill.city, bill.provinceCode, postal_(bill.zip)].filter(Boolean).join(', '),
+    shipTo: isPickup_(o) ? 'Pickup' : (named('shipToLocation') ? named('shipToLocation') + ' — ' : '') + [ship.address1, ship.city, ship.provinceCode, postal_(ship.zip)].filter(Boolean).join(', '),
+    type: named('type'), status: named('status'), rep: named('salesRep'),
+    lines: lines, pretax: lines.reduce(function (s, l) { return s + l.qty * l.price; }, 0), total: money_(r['Total']),
+    partiesMissing: missing
+  };
+}
+
+
+
+/** Full Shopify order as used for Striven (customer, addresses, shipping, tax, lines). */
+function fetchShopifyOrder_(orderId) {
+  return shopify_('query($id: ID!) { order(id: $id) { id name createdAt email phone note cancelledAt ' +
+    'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
+    'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
+    'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } shippingLines(first: 5) { nodes { title } } ' +
+    'lineItems(first: 100) { nodes { sku name currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: orderId }).order;
+}
 
 /**
  * Makes sure the sales order carries the wanted contact, bill-to and ship-to: reads it back and, when any differ,
