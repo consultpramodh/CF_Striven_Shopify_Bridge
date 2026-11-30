@@ -83,7 +83,8 @@ function processOrder_(t, r, data) {
     if (!l.currentQuantity) return;
     const ids = data.itemsBySku[sku_(l.sku)] || [];
     if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items)' : ' (not in Striven)')); return; }
-    lines.push({ itemId: ids[0], category: (data.itemsById[ids[0]] || {}).category || '', description: l.name, qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable });
+    const it = data.itemsById[ids[0]] || {};
+    lines.push({ itemId: ids[0], category: it.category || '', description: String(it.name || l.name).trim(), qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable });
   });
   const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
   let shippingNote = '';
@@ -92,7 +93,7 @@ function processOrder_(t, r, data) {
     if (!CONFIG.SHIPPING_ITEM_ID) missing.push('shipping ' + shipping.toFixed(2) + ' (set CONFIG.SHIPPING_ITEM_ID)');
     else if (!shipItem) missing.push('shipping item Id ' + CONFIG.SHIPPING_ITEM_ID + ' not found in Striven');
     else {
-      lines.push({ itemId: CONFIG.SHIPPING_ITEM_ID, description: 'Shipping', qty: 1, price: shipping });
+      lines.push({ itemId: CONFIG.SHIPPING_ITEM_ID, description: String(shipItem.name || 'Shipping').trim(), qty: 1, price: shipping, isShipping: true });
       shippingNote = ', incl. shipping ' + shipping.toFixed(2) + ' on item ' + CONFIG.SHIPPING_ITEM_ID + ' "' + shipItem.name.trim() + '"';
     }
   }
@@ -108,11 +109,11 @@ function processOrder_(t, r, data) {
     return updateRow_(t, r, {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
       'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' : 'Would create new customer: ' + customerName_(o),
-      'Message': 'Would create SO type "' + salesOrderType_(exampleSalesOrderFor_(lines, data)).name + '" with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote, 'Updated': new Date()
+      'Message': 'Would create "Online Order ' + o.name + '" with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeExample_(exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
     });
   }
 
-  const type = salesOrderType_(exampleSalesOrderFor_(lines, data)); newCustomerStatusId_(); // fail on missing settings before anything is created
+  const ex = exampleOrder_(exampleSalesOrderFor_(lines, data)); newCustomerStatusId_(); // fail on missing settings before anything is created
   updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
   let customerId = match.id, how = match.how;
   if (!customerId) {
@@ -120,10 +121,10 @@ function processOrder_(t, r, data) {
     how = 'new customer created';
   }
   updateRow_(t, r, { 'Striven Customer': customerId, 'Customer Match': how });
-  const so = striven_('post', '/v1/sales-orders', salesOrderPayload_(o, customerId, lines, type));
+  const so = striven_('post', '/v1/sales-orders', salesOrderPayload_(o, customerId, lines, ex));
   const soNumber = so && (so.orderNumber || so.OrderNumber || so.id || so.Id);
   if (!soNumber) throw new Error('Striven did not return a sales order number. Check Striven before retrying.');
-  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'Type "' + type.name + '", ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
+  updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'Type "' + ex.type.name + '", ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
   if (CONFIG.TAG_SHOPIFY_ORDERS) {
     try { shopify_('mutation($id: ID!, $t: [String!]!) { tagsAdd(id: $id, tags: $t) { userErrors { message } } }', { id: o.id, t: ['striven-so-' + soNumber] }); }
     catch (e) { log_('Could not tag ' + o.name + ' (needs write_orders scope): ' + e.message); }
@@ -255,40 +256,66 @@ function customerPayload_(o) {
   };
 }
 
-function salesOrderPayload_(o, customerId, lines, type) {
-  return {
+/**
+ * Standard fields come from the example sales order (the one staff entered by hand): type, payment term,
+ * sales rep, class, invoice format, A/R account, and the product lines' inventory location and class.
+ */
+function salesOrderPayload_(o, customerId, lines, ex) {
+  const body = {
     orderName: 'Online Order ' + o.name,
     customer: { id: customerId },
-    type: { id: type.id },
     status: { id: CONFIG.SALES_ORDER_STATUS_ID },
-    orderDate: o.createdAt,
+    orderDate: Utilities.formatDate(new Date(o.createdAt), Session.getScriptTimeZone(), "yyyy-MM-dd'T'00:00:00"),
     customerPONumber: o.name,
     customerNotes: o.note || '',
-    // internalNotes is not plain text in Striven (400 "data type is valid"); left out until its format is known.
-    lineItems: lines.map(function (l) { return { item: { id: l.itemId }, description: l.description, qty: l.qty, price: l.price, taxable: l.taxable !== false }; })
+    lineItems: lines.map(function (l) {
+      const li = { item: { id: l.itemId }, description: l.description, qty: l.qty, price: l.price, taxable: l.taxable !== false };
+      if (!l.isShipping && ex.lineInventoryLocation) li.inventoryLocation = ref_(ex.lineInventoryLocation);
+      if (ex.lineClass) li['class'] = ref_(ex.lineClass);
+      return li;
+    })
   };
+  EXAMPLE_ORDER_FIELDS.forEach(function (f) { if (ex[f]) body[f] = ref_(ex[f]); });
+  return body;
 }
 
-/** Example sales order whose type this order copies: by the ItemCategory of the highest-value line. */
+const EXAMPLE_ORDER_FIELDS = ['type', 'paymentTerm', 'salesRep', 'lineItemsClass', 'invoiceFormat', 'format', 'arglAccount'];
+
+/** {id} reference for Striven lookups. */
+function ref_(v) { return { id: v.id }; }
+
+/** Example sales order to copy from: by the ItemCategory of the highest-value line. */
 function exampleSalesOrderFor_(lines, data) {
   const top = lines.filter(function (l) { return l.category; }).sort(function (x, y) { return y.qty * y.price - x.qty * x.price; })[0];
   const rule = top && CONFIG.SALES_ORDER_TYPE_BY_CATEGORY.filter(function (r) { return top.category.toLowerCase().indexOf(r.categoryStartsWith.toLowerCase()) === 0; })[0];
   return rule ? rule.exampleSalesOrderId : CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID;
 }
 
-/** Striven requires a sales order type: copied from the example sales order (read once, then cached). */
-function salesOrderType_(exampleId) {
+/**
+ * Reads the example sales order once (then cached) and keeps its standard fields as {id, name}.
+ * Striven requires the type; the rest are copied when the example has them.
+ */
+function exampleOrder_(exampleId) {
   if (!exampleId) throw new Error('Striven needs a sales order type: set CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID.');
   const p = PropertiesService.getScriptProperties();
-  const key = 'SO_TYPE_FROM_' + exampleId;
+  const key = 'SO_EXAMPLE_V2_' + exampleId;
   if (p.getProperty(key)) return JSON.parse(p.getProperty(key));
-  const so = striven_('get', '/v1/sales-orders/' + exampleId);
-  const t = so && (so.type || so.Type);
-  const type = { id: Number(t && (t.id || t.Id)), name: String(t && (t.name || t.Name) || '') };
-  if (!type.id) throw new Error('Example sales order ' + exampleId + ' has no type.');
-  p.setProperty(key, JSON.stringify(type));
-  log_('Sales order type ' + type.id + ' "' + type.name + '" (copied from sales order ' + exampleId + ').');
-  return type;
+  const so = striven_('get', '/v1/sales-orders/' + exampleId) || {};
+  const pickRef = function (v) { const id = Number(v && (v.id || v.Id)); return id ? { id: id, name: String(v.name || v.Name || '') } : null; };
+  const ex = { exampleId: exampleId };
+  EXAMPLE_ORDER_FIELDS.forEach(function (f) { const r = pickRef(so[f]); if (r) ex[f] = r; });
+  const productLine = (so.lineItems || []).filter(function (l) { return l && l.inventoryLocation && pickRef(l.inventoryLocation); })[0] || (so.lineItems || [])[0] || {};
+  ex.lineInventoryLocation = pickRef(productLine.inventoryLocation);
+  ex.lineClass = pickRef(productLine['class']);
+  if (!ex.type) throw new Error('Example sales order ' + exampleId + ' has no type.');
+  p.setProperty(key, JSON.stringify(ex));
+  log_('Standard fields from sales order ' + exampleId + ': ' + describeExample_(ex));
+  return ex;
+}
+
+function describeExample_(ex) {
+  const label = { type: 'type', paymentTerm: 'term', salesRep: 'rep', lineItemsClass: 'class', invoiceFormat: 'invoice format', format: 'format', arglAccount: 'A/R', lineInventoryLocation: 'location', lineClass: 'line class' };
+  return Object.keys(label).filter(function (k) { return ex[k]; }).map(function (k) { return label[k] + ' "' + ex[k].name + '"'; }).join(', ');
 }
 
 /** Read-only: shows the field names Striven uses on an existing customer and sales order. */

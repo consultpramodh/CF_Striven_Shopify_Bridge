@@ -81,7 +81,10 @@ function strivenApi(method, url, body) {
   if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
   if (method === 'get' && /\/v1\/sales-orders\/(11451|28153)$/.test(url)) {
     striven.soTemplateReads = (striven.soTemplateReads || 0) + 1;
-    return res(200, url.endsWith('11451') ? { id: 11451, type: { id: 7, name: 'BBQ Sale' } } : { id: 28153, type: { id: 8, name: 'Hearth Sale' } });
+    const common = { paymentTerm: { id: 4, name: 'Paid in Full' }, salesRep: { id: 12, name: 'Spencer Bambek' }, lineItemsClass: { id: 3, name: 'Online' },
+      invoiceFormat: { id: 1, name: 'Standard' }, format: null, arglAccount: { id: 1200, name: 'Accounts Receivable' }, customerNotes: 'Ignore me',
+      lineItems: [{ item: { id: 1 }, inventoryLocation: null, class: null }, { item: { id: 501 }, inventoryLocation: { id: 60, name: '60 - WAREHOUSE (Ajax)' }, class: { id: 3, name: 'Online' } }] };
+    return res(200, Object.assign({}, common, url.endsWith('11451') ? { id: 11451, type: { id: 7, name: 'BBQ Sale' } } : { id: 28153, type: { id: 8, name: 'Fireplace' } }));
   }
   if (method === 'post' && url.endsWith('/v1/sales-orders') && (!body.type || typeof body.internalNotes === 'string')) return res(400, { message: 'Type is required' });
   if (method === 'post' && url.endsWith('/v1/sales-orders')) { if (striven.failSO) return res(400, 'bad'); striven.salesOrders.push(body); return res(200, { id: 1, orderNumber: String(striven.next++) }); }
@@ -90,11 +93,13 @@ function strivenApi(method, url, body) {
 
 /* ---------- Apps Script runtime ---------- */
 const ctx = {
-  console, Logger: { log() {} }, Date, Math, JSON, Number, String, Object, Array, RegExp, Error,
+  console, Logger: { log() {} }, Session: { getScriptTimeZone: () => 'America/Toronto' },
+  Utilities_: null, Date, Math, JSON, Number, String, Object, Array, RegExp, Error,
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
   SpreadsheetApp: { getActiveSpreadsheet: () => ss, openById: id => { assert.equal(id, '1U7dhJmUDUStamzy9qE7keWNlgmlDM-7wBxxsLPgkibU'); return strivenSs; } },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-  Utilities: { sleep() {}, base64Encode: s => Buffer.from(s).toString('base64') },
+  Utilities: { sleep() {}, base64Encode: s => Buffer.from(s).toString('base64'),
+    formatDate: (d, tz, f) => { const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); return f.replace("yyyy-MM-dd", p).replace(/'/g, ''); } },
   UrlFetchApp: { fetch, fetchAll: reqs => reqs.map(r => fetch(r.url, r)) },
   MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }) },
   ScriptApp: { WeekDay: { MONDAY: 'MONDAY' }, getProjectTriggers: () => triggers.map(h => ({ getHandlerFunction: () => h })), deleteTrigger: t => { triggers = triggers.filter(h => h !== t.getHandlerFunction()); },
@@ -190,7 +195,7 @@ test('TEST mode shows the plan and writes nothing', () => {
   const r = rows('Orders')[0];
   assert.equal(r.Status, 'TESTED');
   assert.equal(r['Customer Match'], 'Existing customer 7001 (matched by email)');
-  assert.equal(r.Message, 'Would create SO type "Hearth Sale" with 2 line(s), pre-tax 2050.00');
+  assert.equal(r.Message, 'Would create "Online Order ' + r['Shopify Order'] + '" with 2 line(s), pre-tax 2050.00; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"');
   assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0);
 });
 
@@ -209,8 +214,12 @@ test('LIVE: existing customer → sales order, Shopify tagged', () => {
   assert.deepEqual(so.customer, { id: 7001 }); assert.match(so.customerPONumber, /^#\d+$/); assert.equal(so.orderName, 'Online Order ' + so.customerPONumber);
   assert.deepEqual(so.status, { id: 19 }); assert.equal(so.internalNotes, undefined);
   assert.deepEqual(so.type, { id: 8 }, 'fireplace (Hearth) is the highest-value line → Hearth example 28153');
-  assert.match(r.Message, /^Type "Hearth Sale", 2 line/);
-  assert.deepEqual(so.lineItems.map(l => [l.item.id, l.qty, l.price, l.taxable]), [[501, 1, 2000, true], [502, 1, 50, true]]);
+  assert.match(r.Message, /^Type "Fireplace", 2 line/);
+  assert.deepEqual([so.paymentTerm, so.salesRep, so.lineItemsClass, so.invoiceFormat, so.arglAccount], [{ id: 4 }, { id: 12 }, { id: 3 }, { id: 1 }, { id: 1200 }]);
+  assert.equal(so.format, undefined, 'empty example fields are not copied'); assert.equal(so.customerNotes, '', 'notes are never copied from the example');
+  assert.match(so.orderDate, /^\d{4}-\d{2}-\d{2}T00:00:00$/);
+  assert.deepEqual(so.lineItems[0], { item: { id: 501 }, description: 'Fireplace', qty: 1, price: 2000, taxable: true, inventoryLocation: { id: 60 }, class: { id: 3 } });
+  assert.deepEqual(so.lineItems.map(l => [l.item.id, l.qty, l.price, l.taxable, l.description]), [[501, 1, 2000, true, 'Fireplace'], [502, 1, 50, true, 'Logs']]);
   assert.deepEqual(shop.tags, ['striven-so-30001']);
   ctx.syncOrders();
   assert.equal(striven.salesOrders.length, 1, 'a DONE order is never pushed again');
@@ -270,10 +279,10 @@ test('Shipping uses the Striven item Id (even with a blank Item Number) and name
   assert.match(rows('Orders')[0].Message, /incl. shipping 75.00 on item 1 "Delivery Charge"/, 'item missing from the report tab is confirmed live');
   ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.equal(rows('Orders')[0].Message, 'Would create SO type "Hearth Sale" with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"');
+  assert.equal(rows('Orders')[0].Message, 'Would create "Online Order ' + rows('Orders')[0]['Shopify Order'] + '" with 3 line(s), pre-tax 2125.00, incl. shipping 75.00 on item 900 "Shopify Delivery"; type "Fireplace", term "Paid in Full", rep "Spencer Bambek", class "Online", invoice format "Standard", A/R "Accounts Receivable", location "60 - WAREHOUSE (Ajax)", line class "Online"');
   live(); setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
-  assert.deepEqual(striven.salesOrders[0].lineItems[2], { item: { id: 900 }, description: 'Shipping', qty: 1, price: 75, taxable: true });
+  assert.deepEqual(striven.salesOrders[0].lineItems[2], { item: { id: 900 }, description: 'Shopify Delivery', qty: 1, price: 75, taxable: true, class: { id: 3 } });
 });
 
 test('Striven rejection → needs attention; new customer is not created twice on retry', () => {
