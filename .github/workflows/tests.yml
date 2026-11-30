@@ -1,0 +1,29 @@
+# Runs the isolated (mocked, no-network) regression suites on every push and pull request.
+name: Bridge tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax check every Apps Script file
+        run: |
+          for f in live_replacements/*.gs sync_engine/*.gs; do node --check - < "$f" || { echo "Syntax error in $f"; exit 1; }; done
+      - name: No duplicate global names across installed files
+        run: |
+          dupes=$(cat live_replacements/*.gs sync_engine/*.gs | grep -oE '^(function|const|let|var) [A-Za-z0-9_$]+' | sort | uniq -d)
+          if [ -n "$dupes" ]; then echo "Duplicate globals:"; echo "$dupes"; exit 1; fi
+      - name: Price bridge suite
+        run: node tests/live_price_bridge.test.cjs
+      - name: Sync engine suite
+        run: node tests/ssx_engine.test.cjs

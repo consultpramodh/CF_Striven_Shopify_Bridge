@@ -1,0 +1,124 @@
+# Read-only capture of the live "Shopify/Striven SYNC" Apps Script project into the
+# `live-capture` branch, so the order-bridge files that exist only in Apps Script are
+# versioned. This workflow NEVER runs `clasp push` or deploy.
+#
+# Safety:
+# - Refuses to run while this repository is public (live code embeds private report URLs).
+# - Scans the captured files for credentials before committing; any hit stops the job.
+name: Capture live Apps Script source
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 10 * * *" # daily, ~05:23/06:23 Toronto
+
+permissions:
+  contents: write
+
+concurrency:
+  group: capture-live-source
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse on a public repository
+        if: ${{ !github.event.repository.private }}
+        run: |
+          echo "::error::This repository is public. Make it private before capturing live source (it contains private report URLs)."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install clasp (pinned)
+        run: npm install -g @google/clasp@2.4.2
+
+      - name: Configure read credentials
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          APPS_SCRIPT_ID: ${{ vars.APPS_SCRIPT_ID || '1MyiyvDaje6zAQgZcnPXLoDiGZoxSbs9Uq6eZC5VUIwnjIDsULgOuCAXa' }}
+        run: |
+          test -n "$CLASPRC_JSON" || { echo "Missing secret CLASPRC_JSON"; exit 1; }
+          umask 077
+          # Accept clasp 2.x ({"token":...}) and clasp 3.x ({"tokens":{"default":...}}) login files.
+          printf '%s' "$CLASPRC_JSON" | jq -e . >/dev/null || { echo "CLASPRC_JSON is not valid JSON"; exit 1; }
+          printf '%s' "$CLASPRC_JSON" | jq '
+            if has("token") then .
+            elif (.tokens.default? // null) != null then
+              (.tokens.default) as $t |
+              { token: { access_token: ($t.access_token // ""), refresh_token: $t.refresh_token,
+                         scope: ($t.scope // ""), token_type: ($t.token_type // "Bearer"),
+                         expiry_date: ($t.expiry_date // 0) },
+                oauth2ClientSettings: { clientId: $t.client_id, clientSecret: $t.client_secret,
+                                        redirectUri: "http://localhost" },
+                isLocalCreds: false }
+            else error("Unrecognised clasprc format (expected token or tokens.default)") end
+          ' > "$HOME/.clasprc.json"
+          jq -e '.token.refresh_token and .oauth2ClientSettings.clientId' "$HOME/.clasprc.json" >/dev/null \
+            || { echo "Credentials missing refresh_token or client id"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/live"
+          printf '{"scriptId":"%s","rootDir":"%s","fileExtension":"gs"}' \
+            "$APPS_SCRIPT_ID" "$RUNNER_TEMP/live" > "$RUNNER_TEMP/live/.clasp.json"
+
+      - name: Pull live source
+        working-directory: ${{ runner.temp }}/live
+        run: clasp pull
+
+      - name: Scan for credentials before anything is committed
+        run: |
+          cd "$RUNNER_TEMP/live"
+          if grep -nEI \
+              -e 'shp(at|ua|ca|ss)_[A-Za-z0-9]{16,}' \
+              -e 'api\.striven\.com/v[0-9]+/reports/[^"'"'"' ]*[?&](key|token|apikey)=' \
+              -e '(client_secret|clientSecret|CLIENT_SECRET|access_token|refresh_token)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9._~+/=-]{16,}' \
+              -e 'sk-[A-Za-z0-9]{20,}' \
+              -- *.gs appsscript.json > "$RUNNER_TEMP/hits.txt"; then
+            echo "::error::Possible credentials in live source. Move them to Script Properties, then rerun."
+            cut -d: -f1,2 "$RUNNER_TEMP/hits.txt"   # file:line only, never the value
+            exit 1
+          fi
+          echo "No credential patterns found."
+
+      - name: Fingerprint
+        id: fp
+        run: |
+          FP=$(cd "$RUNNER_TEMP/live" && find . -maxdepth 1 -type f \( -name '*.gs' -o -name 'appsscript.json' \) \
+               | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
+          echo "live=$FP" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Live Apps Script capture"
+            echo "- Files: $(ls "$RUNNER_TEMP"/live/*.gs | wc -l) .gs"
+            echo "- Fingerprint: \`$FP\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit capture to live-capture branch
+        env:
+          LIVE_FP: ${{ steps.fp.outputs.live }}
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin live-capture >/dev/null; then
+            git checkout -B live-capture origin/live-capture
+          else
+            git checkout --orphan live-capture && git rm -rf --quiet . || true
+          fi
+          rm -rf live && mkdir -p live
+          cp "$RUNNER_TEMP"/live/*.gs "$RUNNER_TEMP"/live/appsscript.json live/
+          git add -A live
+          if git diff --cached --quiet; then
+            echo "live-capture already matches live source."
+            exit 0
+          fi
+          git commit -m "Live capture $(date -u +%Y-%m-%dT%H:%MZ) fingerprint $LIVE_FP"
+          git push origin live-capture
+
+      - name: Remove credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"

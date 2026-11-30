@@ -1,3 +1,12 @@
+# Shopify ↔ Striven bridge
+
+This repository holds two parts of the bound Apps Script project `Shopify/Striven SYNC`:
+
+- **Sync Engine (SSX)** in `sync_engine/`. It runs Shopify → Striven orders as a queue with checkpoints, matches Shopify variants to Striven Item IDs, syncs inventory, and sends alerts. It installs in SHADOW mode (validation only, no writes). See **[docs/SYNC_ENGINE.md](docs/SYNC_ENGINE.md)** for the design, rollout steps and settings.
+- **Price bridge** (Striven → Shopify). It is described below.
+
+`.github/workflows/capture-live-source.yml` copies the live Apps Script project into the `live-capture` branch every day. It only runs once this repository is private. `.github/workflows/tests.yml` runs both test suites.
+
 # Striven → Shopify price bridge
 
 Price-bridge repairs for the existing bound Apps Script project `Shopify/Striven SYNC`, Script ID `1MyiyvDaje6zAQgZcnPXLoDiGZoxSbs9Uq6eZC5VUIwnjIDsULgOuCAXa`. Maintain revisions on `fix/price-bridge`.

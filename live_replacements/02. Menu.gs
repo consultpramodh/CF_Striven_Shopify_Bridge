@@ -69,9 +69,13 @@ function onOpen() {
     .addSeparator()
     .addItem('Code Audit', 'auditShopifyStrivenBridgeCodebase');
 
-  ui.createMenu('🟣 Shopify-Striven Bridge')
+  const bridgeMenu = ui.createMenu('🟣 Shopify-Striven Bridge')
     .addSubMenu(orderBridgeMenu)
     .addSubMenu(priceBridgeMenu)
-    .addSubMenu(diagnosticsMenu)
-    .addToUi();
+    .addSubMenu(diagnosticsMenu);
+
+  // Sync Engine (SSX) submenu — present only once sync_engine/ files are installed.
+  if (typeof ssxBuildMenu_ === 'function') bridgeMenu.addSubMenu(ssxBuildMenu_(ui));
+
+  bridgeMenu.addToUi();
 }
