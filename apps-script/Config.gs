@@ -21,7 +21,7 @@ const CONFIG = {
   SHOPIFY_API_VERSION: '2026-07',
 
   // Feature 1 — price sync
-  PRICE_TOLERANCE: 0.01,             // differences at or below this are ignored
+  PRICE_TOLERANCE: 0.01,             // Shopify is raised only when more than this below Striven
   MFR_RECHECK_DAYS: 7,               // re-read a manufacturer page after this many days
   MFR_PAGES_PER_RUN: 80,
   MAX_PRICE_PUSHES_PER_RUN: 50,
@@ -39,7 +39,7 @@ const SHEETS = {
   MFR_SITES: 'Manufacturer Sites',
   MFR_PRICES: 'Manufacturer Prices',
   NEW_CUSTOMERS: 'Created Customers',
-  PRICES: 'Price Check',
+  VARIANCE: 'Variance',
   ORDERS: 'Orders',
   LOG: 'Log'
 };
@@ -135,6 +135,7 @@ function strivenItemsBySku_() {
   readStriven_(CONFIG.STRIVEN_ITEMS_TAB).forEach(function (r) {
     const item = {
       id: Number(pick_(r, ['Id', 'ItemId', 'ItemID', 'Item ID'])), number: String(pick_(r, ['ItemNumber', 'Item Number'])),
+      name: String(pick_(r, ['ItemName', 'Item Name', 'Name'])),
       price: money_(pick_(r, ['Price', 'ItemPrice', 'Item Price'])), map: money_(pick_(r, ['MAPPricing', 'MAP Pricing', 'MAPPrice', 'MAP Price'])),
       manufacturer: String(pick_(r, ['Manufacturer', 'ManufacturerName', 'Manufacturer Name'])).trim(),
       sku: String(pick_(r, ['ItemsSKU', 'ItemSKU', 'Item SKU', 'SKU'])).trim(), upc: String(pick_(r, ['ItemsUPC', 'ItemUPC', 'Item UPC', 'UPC'])).trim()

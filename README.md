@@ -8,18 +8,21 @@ A small Google Apps Script project bound to a Google Sheet, for Classic Fireplac
 | `apps-script/PriceSync.gs` | Feature 1: price sync |
 | `apps-script/OrderSync.gs` | Feature 2: order sync |
 | `apps-script/Menu.gs` | Menu and one-click setup |
-| `tests/bridge.test.cjs` | 19 offline tests (`node tests/bridge.test.cjs`) |
+| `tests/bridge.test.cjs` | 17 offline tests (`node tests/bridge.test.cjs`) |
 
 ## Feature 1: Price sync
 
-Everything comes from the Striven items data: **Manufacturer**, **Item Number / SKU**, **UPC**, **Price** and **MAPPricing**.
+**Sync: Striven → Shopify.** This uses the same rules as the existing, live-verified variance code.
 
-1. In **Manufacturer Sites**, add one row per manufacturer with its product-page pattern, e.g. `https://brand.com/products/{sku}`. You can use `{sku}`, `{itemnumber}` and `{upc}`. Add a **Price Pattern** only for sites that need one.
-2. **Read manufacturer prices** builds the page for every Shopify product and reads its price into **Manufacturer Prices**.
-3. **Run price check** compares Shopify, Striven and the manufacturer price. The manufacturer price is the website price, or Striven's **MAP** when no website price is found. Only the mismatches go into **Price Check**, and a summary is emailed.
-4. Tick **Approve** on the rows you want changed, then run **Push approved prices to Shopify**. It re-checks each live price first and reads it back afterwards.
+- **Build variance** lists active Shopify products priced more than $0.01 *below* Striven's target. The target is **MAPPricing** when set, otherwise **Price**.
+- Prices are only raised, never lowered. Sale items, zero targets and SKUs on more than one Striven item are skipped.
+- Tick **Update Shopify?** on the rows you want changed, then run **Push ticked prices to Shopify**. Each push re-checks the live SKU, status, sale and price, changes only the price, and reads it back. At most 50 rows are pushed per run.
 
-Prices are never changed without your approval. Striven prices are reported, not changed.
+**Notify: manufacturer websites.** This only reports; it changes nothing.
+
+- In **Manufacturer Sites**, add one row per manufacturer with its product-page pattern, e.g. `https://brand.com/products/{sku}`. You can use `{sku}`, `{itemnumber}` and `{upc}`.
+- Each page is built from the item's Manufacturer and SKU in the Striven data, then read weekly.
+- Prices that differ from Striven's target or Shopify are emailed and listed in **Manufacturer Prices**.
 
 ## Feature 2: Order sync
 

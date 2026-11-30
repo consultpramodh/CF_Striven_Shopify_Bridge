@@ -53,7 +53,7 @@ function fetch(url, opt = {}) {
 }
 function shopifyApi({ query, variables: v }) {
   if (query.includes('productVariants(')) return { data: { productVariants: { nodes: shop.variants, pageInfo: { hasNextPage: false } } } };
-  if (query.includes('productVariant(')) { const x = shop.variants.find(s => s.id === v.id); return { data: { productVariant: x && { id: x.id, price: x.price, compareAtPrice: x.compareAtPrice, product: { id: 'P' } } } }; }
+  if (query.includes('productVariant(')) { const x = shop.variants.find(s => s.id === v.id); return { data: { productVariant: x && { id: x.id, sku: x.sku, price: x.price, compareAtPrice: x.compareAtPrice, product: { id: 'P', status: x.product.status } } } }; }
   if (query.includes('productVariantsBulkUpdate')) { v.v.forEach(u => { shop.variants.find(s => s.id === u.id).price = u.price; shop.priceUpdates.push(u); }); return { data: { productVariantsBulkUpdate: { userErrors: [] } } }; }
   if (query.includes('orders(')) return { data: { orders: { nodes: Object.values(shop.orders).filter(o => o.updatedAt >= v.q.match(/'(.+)'/)[1]), pageInfo: { hasNextPage: false } } } };
   if (query.includes('order(')) return { data: { order: shop.orders[v.id] || null } };
@@ -76,8 +76,8 @@ const ctx = {
   Utilities: { sleep() {}, base64Encode: s => Buffer.from(s).toString('base64') },
   UrlFetchApp: { fetch, fetchAll: reqs => reqs.map(r => fetch(r.url, r)) },
   MailApp: { sendEmail: (to, subject, body) => mails.push({ to, subject, body }) },
-  ScriptApp: { getProjectTriggers: () => triggers.map(h => ({ getHandlerFunction: () => h })), deleteTrigger: t => { triggers = triggers.filter(h => h !== t.getHandlerFunction()); },
-    newTrigger: h => { const b = { timeBased: () => b, after: () => b, everyDays: () => b, atHour: () => b, everyMinutes: () => b, create: () => triggers.push(h) }; return b; } }
+  ScriptApp: { WeekDay: { MONDAY: 'MONDAY' }, getProjectTriggers: () => triggers.map(h => ({ getHandlerFunction: () => h })), deleteTrigger: t => { triggers = triggers.filter(h => h !== t.getHandlerFunction()); },
+    newTrigger: h => { const b = { timeBased: () => b, after: () => b, everyDays: () => b, atHour: () => b, everyMinutes: () => b, onWeekDay: () => b, create: () => triggers.push(h) }; return b; } }
 };
 vm.createContext(ctx);
 for (const f of ['Config.gs', 'PriceSync.gs', 'OrderSync.gs', 'Menu.gs']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script', f), 'utf8').replace(/^const (CONFIG|SHEETS)\b/m, 'var $1'), ctx, { filename: f });
@@ -93,60 +93,58 @@ test('Reads price from JSON-LD, meta tags, and a custom pattern', () => {
   assert.equal(ctx.extractPrice_('<p>Call for price</p>'), null);
 });
 
-test('Manufacturer pages are built from the item data, read, and re-read only when due', () => {
-  shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'LOG-1', 50), variant(3, 'TFB-7', 900), variant(4, 'DUP', 1)];
-  book['Manufacturer Sites'] = new Sheet('Manufacturer Sites', [['Manufacturer', 'Product URL', 'Price Pattern'], ['napoleon', 'https://napoleon.test/p/{itemnumber}', ''], ['Traeger', 'https://traeger.test/{sku}', 'Price: \\$([\\d,.]+)']]);
-  pages['https://napoleon.test/p/FP-100'] = '<meta itemprop="price" content="2249">';
-  pages['https://traeger.test/TFB-7'] = '<b>Price: $949.99</b>';
-  const r = ctx.refreshManufacturerPrices();
-  assert.deepEqual({ ...r }, { products: 3, checked: 3, found: 2 });
-  assert.deepEqual(rows('Manufacturer Prices').map(x => [x.SKU, x.Manufacturer, x['Manufacturer Price'], x.Status]),
-    [['FP-100', 'Napoleon', 2249, 'OK'], ['LOG-1', 'Napoleon', '', 'Page error 404'], ['TFB-7', 'Traeger', 949.99, 'OK']]);
-  calls = []; ctx.refreshManufacturerPrices();
-  assert.equal(calls.filter(u => !u.endsWith('graphql.json')).length, 0, 'recently read pages are not read again');
+test('Variance follows the existing rules: MAP first, raise only, skip sale/duplicates/zero', () => {
+  strivenBook.Striven_Items.data.push([504, 'BASE-1', 'No MAP', 300, '', 'Napoleon', '', ''], [505, 'ZERO-1', 'Zero MAP', 300, 0, '', '', '']);
+  shop.variants = [
+    variant(1, 'FP-100', 1999),       // MAP 2199 → raise
+    variant(2, 'LOG-1', 50),          // MAP 0 → target 0 → skipped
+    variant(3, 'TR-7', 950),          // above Striven 900 → never lowered
+    variant(4, 'DUP', 0.5),           // two Striven items → skipped
+    variant(5, 'BASE-1', 250),        // no MAP → Price 300 → raise
+    variant(6, 'FP-100', 1500, '2500'), // on sale → skipped
+    variant(7, 'ZERO-1', 100),        // MAP 0 → skipped
+    variant(8, 'TFB-7', 100)          // matches ItemsSKU only, not ItemNumber → skipped as before
+  ];
+  assert.equal(ctx.buildVariance(), 2);
+  assert.deepEqual(rows('Variance').map(r => [r.SKU, r['Shopify Price'], r['Target Price'], r['Delta (Shopify - Striven)'], r['Update Shopify?']]),
+    [['FP-100', 1999, 2199, -200, false], ['BASE-1', 250, 300, -50, false]]);
+  assert.match(mails[0].subject, /2 Shopify price/);
 });
 
-test('Price check uses website price, falls back to Striven MAP, and lists only mismatches', () => {
-  shop.variants = [variant(1, 'FP-100', 1999), variant(2, 'LOG-1', 50), variant(3, 'TFB-7', 900), variant(4, 'DUP', 3)];
-  book['Manufacturer Prices'] = new Sheet('Manufacturer Prices', [['SKU', 'URL', 'Manufacturer Price'], ['TFB-7', 'https://traeger.test/TFB-7', 949.99]]);
-  assert.equal(ctx.runPriceCheck(), 3);
-  const [a, b, c] = rows('Price Check');
-  assert.equal(a.SKU, 'FP-100'); assert.equal(a['Suggested Price'], 2199); assert.equal(a['MAP Price'], 2199);
-  assert.equal(a.Issue, 'Shopify ≠ manufacturer (MAP); Striven ≠ manufacturer (MAP); Shopify ≠ Striven');
-  assert.equal(b.SKU, 'TFB-7'); assert.equal(b['Suggested Price'], 949.99); assert.equal(b.Issue, 'Shopify ≠ manufacturer (website); Striven ≠ manufacturer (website)');
-  assert.equal(c.SKU, 'DUP'); assert.equal(c.Issue, 'SKU on 2 Striven items'); assert.equal(c['Suggested Price'], '');
-  assert.match(mails[0].subject, /3 product/);
-});
-
-test('Sale items are flagged and never pre-approved', () => {
-  shop.variants = [variant(1, 'LOG-1', 40, '60')];
-  ctx.runPriceCheck();
-  assert.match(rows('Price Check')[0].Issue, /On sale/);
-});
-
-test('Approvals survive a re-run when the suggestion is unchanged', () => {
-  shop.variants = [variant(1, 'LOG-1', 45)];
-  ctx.runPriceCheck(); setCell('Price Check', 0, 'Approve', true);
-  ctx.runPriceCheck();
-  assert.equal(rows('Price Check')[0].Approve, true);
-});
-
-test('Push updates approved rows only, with read-back', () => {
-  shop.variants = [variant(1, 'LOG-1', 45), variant(2, 'FP-100', 1999)];
-  ctx.runPriceCheck(); setCell('Price Check', 0, 'Approve', true);
+test('Push updates ticked rows only, raise only, with read-back', () => {
+  shop.variants = [variant(1, 'FP-100', 1999), variant(2, 'FP-100', 2100)];
+  ctx.buildVariance(); setCell('Variance', 0, 'Update Shopify?', true);
   assert.equal(ctx.pushApprovedPrices(), 1);
-  assert.deepEqual(shop.priceUpdates, [{ id: 'gid://shopify/ProductVariant/1', price: '50.00' }]);
-  assert.equal(rows('Price Check')[0].Result, 'Updated 45.00 → 50.00');
+  assert.deepEqual(shop.priceUpdates, [{ id: 'gid://shopify/ProductVariant/1', price: '2199.00' }]);
+  assert.equal(rows('Variance')[0]['Update Status'], 'Updated 1999.00 → 2199.00');
   assert.equal(ctx.pushApprovedPrices(), 0, 'already-updated rows are not pushed twice');
 });
 
-test('Push refuses when Shopify price changed since the check', () => {
-  shop.variants = [variant(1, 'LOG-1', 45)];
-  ctx.runPriceCheck(); setCell('Price Check', 0, 'Approve', true);
-  shop.variants[0].price = '47';
+test('Push refuses changed price, changed SKU, inactive or sale variants', () => {
+  shop.variants = [variant(1, 'FP-100', 1999), variant(2, 'FP-100', 1900), variant(3, 'FP-100', 1800), variant(4, 'FP-100', 1700)];
+  ctx.buildVariance();
+  for (let i = 0; i < 4; i++) setCell('Variance', i, 'Update Shopify?', true);
+  const byId = id => shop.variants.find(v => v.id.endsWith('/' + id));
+  byId(1).price = '2050'; byId(2).sku = 'OTHER'; byId(3).product.status = 'DRAFT'; byId(4).compareAtPrice = '2500';
   ctx.pushApprovedPrices();
-  assert.match(rows('Price Check')[0].Result, /changed to 47.00/);
+  assert.deepEqual(rows('Variance').map(r => r['Update Status'].split(';')[0]).sort(),
+    ['Skipped: Shopify SKU changed', 'Skipped: Shopify price changed to 2050.00', 'Skipped: on sale', 'Skipped: product not active'].sort());
   assert.equal(shop.priceUpdates.length, 0);
+});
+
+test('Manufacturer check builds pages from item data and only notifies', () => {
+  shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'LOG-1', 50), variant(3, 'TFB-7', 900), variant(4, 'DUP', 1)];
+  book['Manufacturer Sites'] = new Sheet('Manufacturer Sites', [['Manufacturer', 'Product URL', 'Price Pattern'], ['napoleon', 'https://napoleon.test/p/{itemnumber}', ''], ['Traeger', 'https://traeger.test/{sku}', 'Price: \\$([\\d,.]+)']]);
+  pages['https://napoleon.test/p/FP-100'] = '<meta itemprop="price" content="2249">';
+  pages['https://traeger.test/TFB-7'] = '<b>Price: $900.00</b>';
+  const r = ctx.checkManufacturerPrices();
+  assert.deepEqual({ ...r }, { products: 3, checked: 3, found: 2, discrepancies: 1 });
+  assert.deepEqual(rows('Manufacturer Prices').map(x => [x.SKU, x['Manufacturer Price'], x.Status, x.Discrepancy]),
+    [['FP-100', 2249, 'OK', 'Website 2249.00 vs Striven 2199.00, Shopify 2199.00'], ['LOG-1', '', 'Page error 404', ''], ['TFB-7', 900, 'OK', '']]);
+  assert.match(mails[0].body, /FP-100 \(Napoleon\): Website 2249.00/);
+  assert.equal(shop.priceUpdates.length, 0, 'notify only');
+  calls = []; ctx.checkManufacturerPrices();
+  assert.equal(calls.filter(u => !u.endsWith('graphql.json')).length, 0, 'recently read pages are not read again');
 });
 
 /* ================= Feature 2: order sync ================= */
@@ -273,7 +271,7 @@ test('Address matching ignores case, punctuation and street abbreviations', () =
 test('Setup creates the sheets and one set of schedules', () => {
   ctx.setup(); ctx.setup();
   assert.ok(book['Manufacturer Sites'] && book['Orders']);
-  assert.deepEqual(triggers.sort(), ['refreshManufacturerPrices', 'runPriceCheck', 'syncOrders']);
+  assert.deepEqual(triggers.sort(), ['buildVariance', 'checkManufacturerPrices', 'syncOrders']);
 });
 
 console.log('TOTAL ' + passed + ' passed');
