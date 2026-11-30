@@ -50,7 +50,29 @@ To fix an item, set a row in `SSX_Item_Map` to `Match Status = MANUAL` with a `S
 Each step is reversible. Don't skip the verification steps: two Striven details can't be confirmed from outside, because Striven doesn't publish its API reference.
 
 1. **Make this repository private.** Then add the `CLASPRC_JSON` secret and run *Capture live Apps Script source*. The captured legacy files show how the current bridge builds sales orders.
-2. **Install (no behaviour change).** Back up the live project. Add the six `sync_engine/*.gs` files and replace `02. Menu.gs`. Reload the spreadsheet, then run **Sync Engine (SSX) → Setup / Repair SSX Sheets**.
+2. **Install (no behaviour change).** On a computer with Node.js, from a checkout of this branch:
+   ```bash
+   npm install -g @google/clasp
+   ```
+   ```bash
+   clasp login
+   ```
+   ```bash
+   bash scripts/install_ssx.sh
+   ```
+   That is a dry run. If it looks right, run the installer again with `--apply`:
+   ```bash
+   bash scripts/install_ssx.sh --apply
+   ```
+   The installer:
+   - pulls the live project and saves a private backup under `~/ssx-backups/`;
+   - adds the six `sync_engine` files;
+   - inserts one guarded submenu line into the **live** `02. Menu` file, keeping any live edits;
+   - pushes, then pulls again and checks every file's hash.
+
+   It stops without pushing if the live menu isn't in the expected shape. If you can't use clasp, paste the six files into the Apps Script editor by hand, and add the `ssxBuildMenu_` line shown in `live_replacements/02. Menu.gs`.
+
+   Then reload the spreadsheet and run **Sync Engine (SSX) → Setup / Repair SSX Sheets**.
 3. **Configure.** Set `SSX_ALERT_EMAILS`. Add an **Item ID** column to the Striven Items report; SSX needs it next to `ItemNumber`. Confirm that `Striven_Customers` has Customer ID and Email columns.
 4. **Validate queries.** Run **Validate Shopify Queries (read-only)**. Every line must say `OK`. This checks the GraphQL fields against your live store and API version.
 5. **Shadow run.** Run **Install Triggers** and leave it for 1–2 weeks. Compare `SSX_Orders` against what the legacy bridge actually pushed. Work down the `NEEDS_REVIEW` reasons; they are your real data-quality backlog.
