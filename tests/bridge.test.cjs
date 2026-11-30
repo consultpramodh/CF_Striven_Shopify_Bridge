@@ -172,7 +172,13 @@ function strivenApi(method, url, body) {
     return res(200, { totalCount: 3, data: m[1] === '41' ? [{ id: 410, name: 'Pickup', active: true }, { id: 411, name: 'Delivery', active: true }, { id: 412, name: 'Install', active: true }] : [{ id: 400, name: 'Yes', active: true }, { id: 401, name: 'No', active: true }] });
   }
   if ((m = path.match(/^\/v1\/sales-orders\/(\d+)$/)) && method === 'get' && st.soRecords[m[1]]) return res(200, JSON.parse(JSON.stringify(st.soRecords[m[1]])));
-  if (method === 'post' && path === '/v1/sales-orders/search') { const hits = Object.values(st.soRecords).filter(r => r.orderNumber === String(body.Number)); return res(200, { totalCount: hits.length, data: hits.map(h => ({ id: h.id, number: h.orderNumber })) }); }
+  if (method === 'post' && path === '/v1/sales-orders/search') {
+    st.soSearches = (st.soSearches || []).concat([body]);
+    const all = Object.values(st.soRecords).concat(st.staffOrders || []);
+    const hits = all.filter(r => (body.Number === undefined || r.orderNumber === String(body.Number)) && (body.Name === undefined || String(r.orderName || '').toLowerCase().includes(String(body.Name).toLowerCase())) &&
+      (body.CustomerId === undefined || (r.customer && r.customer.id) === body.CustomerId));
+    return res(200, { totalCount: hits.length, data: hits.map(h => ({ id: h.id, number: h.orderNumber, name: h.orderName, customer: h.customer, status: h.status })) });
+  }
   if (method === 'post' && path === '/v1/sales-orders') {
     if (!body.type) return res(400, { message: 'Type is required' });
     const cf = body.customFields || [];
@@ -273,6 +279,17 @@ test('Manufacturer check builds pages from item data and only notifies', () => {
   assert.equal(shop.priceUpdates.length, 0, 'notify only');
   calls = []; ctx.checkManufacturerPrices();
   assert.equal(calls.filter(u => !u.endsWith('graphql.json')).length, 0, 'recently read pages are not read again');
+});
+
+test('Products not read yet this run are never reported as "Website 0.00"', () => {
+  shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'TFB-7', 900)];
+  book['Manufacturer Sites'] = new Sheet('Manufacturer Sites', [['Manufacturer', 'Product URL', 'Price Pattern'], ['napoleon', 'https://napoleon.test/p/{mpn}', ''], ['Traeger', 'https://traeger.test/{itemnumber}', '']]);
+  pages['https://napoleon.test/p/NZ-100'] = '<meta itemprop="price" content="2199">';
+  const before = ctx.CONFIG.MFR_PAGES_PER_RUN; ctx.CONFIG.MFR_PAGES_PER_RUN = 1;
+  const r = ctx.checkManufacturerPrices();
+  ctx.CONFIG.MFR_PAGES_PER_RUN = before;
+  assert.deepEqual({ ...r }, { products: 2, checked: 1, found: 1, discrepancies: 0 });
+  assert.equal(ctx.money_(undefined), null);
 });
 
 test('Napoleon-style "find:" site: product links collected from listings/sitemap, matched by the model code at the end', () => {
@@ -698,8 +715,42 @@ test('A DONE row set back to NEW never creates a second sales order', () => {
   setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   assert.equal(striven.salesOrders.length, 1);
+  assert.equal(rows('Orders')[0].Status, 'DONE');
+  assert.match(rows('Orders')[0].Message, /Linked to Striven SO 30001; nothing created/);
+});
+
+test('Order already entered in Striven (name has the order number) is linked, never created again', () => {
+  live(); const o = order({ name: '#1342' });
+  striven.staffOrders = [{ id: 29001, orderNumber: '587400', orderName: 'Shopify Order #1342 - Fiona', customer: { id: 7001 }, status: { id: 22, name: 'Approved' } },
+    { id: 29002, orderNumber: '587401', orderName: 'Online Order #13420', customer: { id: 9 }, status: { id: 22, name: 'Approved' } }];
+  mails = [];
+  ctx.syncOrders();
+  const r = rows('Orders')[0];
+  assert.equal(striven.salesOrders.length + striven.customersCreated.length, 0);
+  assert.deepEqual([r.Status, String(r['Striven SO'])], ['DONE', '587400']);
+  assert.match(r.Message, /Already in Striven as SO 587400 "Shopify Order #1342 - Fiona" \(Approved\) — found by order number #1342; not created again/);
+  assert.equal(mails.length, 0, 'nothing created, nothing to email');
+  assert.ok(striven.soSearches.every(b => b.DateCreatedRange && b.DateCreatedRange.DateFrom < o.createdAt));
+});
+
+test('Customer with a recent differently-named sales order: held for a decision; CREATE or a typed SO resolves it', () => {
+  live(); order({ name: '#1500' });
+  striven.staffOrders = [{ id: 29003, orderNumber: '587410', orderName: 'Fiona BBQ gloves', customer: { id: 7001 }, status: { id: 22, name: 'Approved' } },
+    { id: 29004, orderNumber: '587411', orderName: 'Old quote', customer: { id: 7001 }, status: { id: 9, name: 'Canceled' } }];
+  ctx.syncOrders();
+  assert.equal(striven.salesOrders.length, 0);
   assert.equal(rows('Orders')[0].Status, 'NEEDS ATTENTION');
-  assert.match(rows('Orders')[0].Message, /Already has Striven SO 30001; not creating another/);
+  assert.match(rows('Orders')[0].Message, /already has sales order\(s\) created since this Shopify order: SO 587410 "Fiona BBQ gloves" \(Approved\)\. If one of them is this order, type its number in "Striven SO"/);
+  setCell('Orders', 0, 'Status', 'CREATE');
+  ctx.syncOrders();
+  assert.equal(striven.salesOrders.length, 1, 'CREATE creates it anyway');
+  order({ name: '#1501' });
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[1].Status, 'NEEDS ATTENTION', 'the bridge\'s own SO for #1500 is ignored, the staff one still counts');
+  setCell('Orders', 1, 'Striven SO', '587410'); setCell('Orders', 1, 'Status', 'NEW');
+  ctx.syncOrders();
+  assert.equal(striven.salesOrders.length, 1);
+  assert.equal(rows('Orders')[1].Status, 'DONE');
 });
 
 test('Each sync run emails one formatted summary (HTML + text) of the orders it created, plus problems', () => {

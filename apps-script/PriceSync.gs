@@ -110,7 +110,7 @@ function siteLinks_(site, links) {
   }
   const parts = String(site['Product URL']).trim().replace(/^find:/i, '').trim().split(/\s+/);
   const prefix = parts.shift(), origin = (prefix.match(/^https?:\/\/[^\/]+/i) || [''])[0];
-  const found = {};
+  const found = {}, seenCodes = [];
   const collect = function (html) {
     let n = 0;
     const re = /(?:href=["']|<loc>\s*)([^"'<\s]+)/gi;
@@ -124,7 +124,7 @@ function siteLinks_(site, links) {
   };
   const get = function (urls) {
     return UrlFetchApp.fetchAll(urls.map(function (u) { return { url: u, muteHttpExceptions: true, followRedirects: true, headers: { 'User-Agent': 'Mozilla/5.0 (price check)' } }; }))
-      .map(function (r) { return r.getResponseCode() === 200 ? r.getContentText() : ''; });
+      .map(function (r, i) { const c = r.getResponseCode(); const body = c === 200 ? r.getContentText() : ''; seenCodes.push(urls[i].replace(/^https?:\/\/[^\/]+/, '') + ' → ' + c + (c === 200 ? ' (' + Math.round(body.length / 1024) + ' KB)' : '')); return body; });
   };
   parts.forEach(function (src) {
     if (src.indexOf('{page}') === -1) {
@@ -144,7 +144,7 @@ function siteLinks_(site, links) {
   const urls = Object.keys(found);
   links.built[key] = { name: name, urls: urls, at: new Date() };
   links.changed = true;
-  log_(name + ': ' + urls.length + ' product links collected from ' + parts.length + ' source(s).');
+  log_(name + ': ' + urls.length + ' product links collected. Pages read: ' + seenCodes.slice(0, 12).join(', ') + (seenCodes.length > 12 ? ' …' : ''));
   return urls;
 }
 

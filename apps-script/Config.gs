@@ -275,7 +275,7 @@ function secret_(key, required) {
 
 function money_(v) {
   const n = Number(String(v === null || v === undefined ? '' : v).replace(/[^0-9.\-]/g, ''));
-  return String(v).trim() !== '' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+  return v !== null && v !== undefined && /[0-9]/.test(String(v)) && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 }
 
 function sku_(v) { return String(v || '').trim().toUpperCase(); }

@@ -38,7 +38,7 @@ function syncOrders() {
     t.rows.filter(function (r) { return r['Status'] === 'IN PROGRESS'; }).forEach(function (r) {
       updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Run was interrupted. Check Striven for this order before setting Status to NEW.', 'Updated': new Date() });
     });
-    const todo = t.rows.filter(function (r) { return r['Status'] === 'NEW'; }).slice(0, CONFIG.ORDERS_PER_RUN);
+    const todo = t.rows.filter(function (r) { return r['Status'] === 'NEW' || r['Status'] === 'CREATE'; }).slice(0, CONFIG.ORDERS_PER_RUN);
     if (!todo.length) return;
     const data = loadStrivenLookups_();
     const problems = [], created = [];
@@ -83,10 +83,11 @@ function importNewOrders_() {
 }
 
 function processOrder_(t, r, data) {
-  // Never create a second Striven order for the same Shopify order.
+  // Never create a second Striven order for the same Shopify order. A Striven SO typed in the row links it.
   if (String(r['Striven SO'] || '').trim()) {
-    return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Already has Striven SO ' + r['Striven SO'] + '; not creating another. To fix its contact/addresses use "Re-apply contact & addresses". To really create a new order, clear "Striven SO" first.', 'Updated': new Date() });
+    return updateRow_(t, r, { 'Status': 'DONE', 'Message': 'Linked to Striven SO ' + r['Striven SO'] + '; nothing created. (Use "Re-apply contact & addresses" to fix its contact/addresses.)', 'Created in Striven': 'Nothing — already in Striven', 'Updated': new Date() });
   }
+  const force = r['Status'] === 'CREATE';
   const o = fetchShopifyOrder_(r['Order ID']);
   if (!o || o.cancelledAt) return updateRow_(t, r, { 'Status': 'SKIPPED', 'Message': 'Cancelled in Shopify.', 'Updated': new Date() });
 
@@ -128,6 +129,22 @@ function processOrder_(t, r, data) {
   }
   if (match.ambiguous) return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Customer Match': match.ambiguous, 'Message': match.ambiguous + '. Type the correct Striven Customer ID in "Striven Customer" and set Status to NEW.', 'Updated': new Date() });
   const subtotal = lines.reduce(function (s, l) { return s + l.qty * l.price; }, 0);
+
+  // Already entered in Striven (by staff or another tool)? Then don't create it again.
+  const ours = {};
+  t.rows.forEach(function (x) { if (x !== r && x['Striven SO']) ours[String(x['Striven SO']).trim()] = true; });
+  const existing = existingSalesOrders_(o, match.id, ours);
+  if (existing.byNumber.length) {
+    const e = existing.byNumber[0];
+    return updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': e.number, 'Striven Customer': (e.customer && e.customer.id) || match.id || '',
+      'Message': 'Already in Striven as SO ' + e.number + ' "' + e.name + '"' + (e.status ? ' (' + e.status + ')' : '') + ' — found by order number ' + o.name + '; not created again.',
+      'Created in Striven': 'Nothing — already in Striven', 'Updated': new Date() });
+  }
+  if (existing.forCustomer.length && !force) {
+    return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Striven Customer': match.id,
+      'Message': 'Customer ' + match.id + ' already has sales order(s) created since this Shopify order: ' + existing.forCustomer.map(function (e) { return 'SO ' + e.number + ' "' + e.name + '"' + (e.status ? ' (' + e.status + ')' : ''); }).join('; ') +
+        '. If one of them is this order, type its number in "Striven SO" and set Status to NEW (nothing will be created). If not, set Status to CREATE to create it.', 'Updated': new Date() });
+  }
 
   if (CONFIG.ORDER_MODE !== 'LIVE') {
     return updateRow_(t, r, {
@@ -191,6 +208,36 @@ function processOrder_(t, r, data) {
   };
   updateRow_(t, r, { 'Created in Striven': createdList_(summary).join(' | '), 'Details': JSON.stringify(track) });
   return summary;
+}
+
+/**
+ * Striven sales orders that may already be this Shopify order (created on or after 2 days before it, not cancelled):
+ *   byNumber    — the order number (e.g. 1342) is in the sales order name ("Online Order #1342", "Shopify 1342"…)
+ *   forCustomer — any other sales order for the matched customer (staff may have named it differently)
+ * Sales orders already recorded for other rows of the Orders sheet (`ours`) are ignored.
+ */
+function existingSalesOrders_(o, customerId, ours) {
+  const num = String(o.name || '').replace(/[^0-9]/g, '');
+  const from = new Date(new Date(o.createdAt).getTime() - 2 * 86400000).toISOString();
+  const seen = {}, out = { byNumber: [], forCustomer: [] };
+  const search = function (params) {
+    const res = striven_('post', '/v1/sales-orders/search', Object.assign({ PageIndex: 0, PageSize: 100, DateCreatedRange: { DateFrom: from } }, params)) || {};
+    return (res.data || res.Data || []).map(function (x) {
+      const st = x.status || x.Status;
+      return { id: x.id || x.Id, number: String(x.number || x.Number || ''), name: String(x.name || x.Name || ''), customer: x.customer || x.Customer,
+        status: st ? String(st.name || st.Name || '') : '', created: x.dateCreated || x.DateCreated };
+    }).filter(function (x) { return x.id && !/cancel/i.test(x.status) && !(ours || {})[x.number] && !seen[x.id] && (seen[x.id] = true); });
+  };
+  const hasNum = new RegExp('(^|[^0-9])' + num + '([^0-9]|$)');
+  if (num) {
+    search({ Name: num }).concat(search({ Name: 'Online Order ' + o.name })).forEach(function (x) { if (hasNum.test(x.name)) out.byNumber.push(x); });
+  }
+  if (customerId) {
+    search({ CustomerId: Number(customerId) }).forEach(function (x) {
+      if (hasNum.test(x.name)) out.byNumber.push(x); else out.forCustomer.push(x);
+    });
+  }
+  return out;
 }
 
 /** Plain list of the Striven records this order created or linked. */
