@@ -178,7 +178,7 @@ function emailCreatedOrders_(created, problems, subjectPrefix) {
 
 function orderText_(c) {
   return ['Shopify ' + c.shopifyOrder + ' → Striven SO ' + c.soNumber + (soLink_(c) ? ' (' + soLink_(c) + ')' : ''),
-    'Customer: ' + c.customerName + ' (Striven ' + c.customerId + ', ' + c.customerHow + ')',
+    'Customer: ' + c.customerName + ' (Striven ' + c.customerId + ', ' + c.customerHow + ')' + (customerLink_(c) ? ' ' + customerLink_(c) : ''),
     'Contact: ' + [c.contactName, c.email, c.phone].filter(Boolean).join(', '),
     'Bill to: ' + (c.billTo || '-'), 'Ship to: ' + (c.shipTo || '-'),
     'Order: ' + [c.type, c.status, c.rep && 'rep ' + c.rep].filter(Boolean).join(', ')]
@@ -187,10 +187,12 @@ function orderText_(c) {
     .concat(c.partiesMissing && c.partiesMissing.length ? ['Striven did not keep: ' + c.partiesMissing.join(', ')] : []).join('\n');
 }
 
-function soLink_(c) {
+function strivenLink_(pathTemplate, id) {
   const base = String(CONFIG.STRIVEN_WEB_URL || '').replace(/\/+$/, '');
-  return base && c.soId ? base + '/next/crm#/sales-orders/' + c.soId : '';
+  return base && id ? base + String(pathTemplate || '').replace('{id}', encodeURIComponent(id)) : '';
 }
+function soLink_(c) { return strivenLink_(CONFIG.STRIVEN_SO_PATH || '/next/crm#/sales-orders/{id}', c.soId); }
+function customerLink_(c) { return strivenLink_(CONFIG.STRIVEN_CUSTOMER_PATH || '/next/crm#/customers/{id}', c.customerId); }
 
 function esc_(v) { return String(v === null || v === undefined ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function cad_(n) { return '$' + Number(n || 0).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
@@ -205,8 +207,11 @@ function ordersHtml_(created, problems) {
     return '<tr><td width="96" style="padding:5px 0;font-size:13px;color:' + C.muted + ';vertical-align:top;">' + l + '</td>' +
       '<td style="padding:5px 0;font-size:14px;color:' + C.text + ';line-height:20px;vertical-align:top;">' + v + '</td></tr>';
   };
+  const a = function (href, label, bold) {
+    return href ? '<a href="' + esc_(href) + '" style="color:' + C.red + ';text-decoration:none;' + (bold ? 'font-weight:700;' : '') + '">' + label + '</a>' : label;
+  };
   const block = function (c, i) {
-    const link = soLink_(c);
+    const link = soLink_(c), custLink = customerLink_(c);
     const items = c.lines.map(function (l) {
       return '<tr><td style="padding:8px 0;border-bottom:1px solid ' + C.hair + ';font-size:14px;color:' + C.text + ';">' +
         (l.qty !== 1 ? '<span style="color:' + C.muted + ';">' + esc_(l.qty) + ' × </span>' : '') + esc_(l.description) + '</td>' +
@@ -219,9 +224,10 @@ function ordersHtml_(created, problems) {
         '<td style="font-size:20px;font-weight:700;color:' + C.text + ';">Online Order ' + esc_(c.shopifyOrder) + '</td>' +
         '<td align="right" style="font-size:14px;white-space:nowrap;">' + (link ? '<a href="' + esc_(link) + '" style="color:' + C.red + ';font-weight:700;text-decoration:none;">SO ' + esc_(c.soNumber) + ' ›</a>' : '<span style="font-weight:700;">SO ' + esc_(c.soNumber) + '</span>') + '</td>' +
       '</tr></table>' +
-      '<div style="font-size:14px;color:' + C.muted + ';margin-top:4px;">' + esc_([c.customerName, c.total !== null && c.total !== undefined ? cad_(c.total) : '', c.shipTo === 'Pickup' ? 'Pickup' : 'Delivery'].filter(Boolean).join('  ·  ')) + '</div>' +
+      '<div style="font-size:14px;color:' + C.muted + ';margin-top:4px;">' + a(custLink, esc_(c.customerName)) + esc_('  ·  ' + [c.total !== null && c.total !== undefined ? cad_(c.total) : '', c.shipTo === 'Pickup' ? 'Pickup' : 'Delivery'].filter(Boolean).join('  ·  ')) + '</div>' +
       '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:16px;">' +
-        kv('Customer', esc_(c.customerName) + ' <span style="color:' + C.muted + ';font-size:12px;">(#' + esc_(c.customerId) + ', ' + esc_(c.customerHow) + ')</span>') +
+        kv('Customer', a(custLink, esc_(c.customerName), true) + ' <span style="color:' + C.muted + ';font-size:12px;">(#' + esc_(c.customerId) + ', ' + esc_(c.customerHow) + ')</span>') +
+        kv('Sales order', a(link, 'SO ' + esc_(c.soNumber), true) + ' <span style="color:' + C.muted + ';font-size:12px;">(' + esc_(STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] || c.status || '') + ')</span>') +
         kv('Contact', esc_([c.contactName, c.email, c.phone].filter(Boolean).join(' · ') || '—')) +
         kv('Bill to', esc_(c.billTo || '—')) +
         kv('Ship to', esc_(c.shipTo || '—')) +

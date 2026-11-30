@@ -685,6 +685,8 @@ test('Each sync run emails one formatted summary (HTML + text) of the orders it 
   assert.match(mail.subject, /1 Shopify order\(s\) created in Striven, 1 need attention/);
   assert.match(mail.body, /Striven SO 30001 \(https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001\)/);
   assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001"/);
+  assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/customers\/7001"[^>]*>Ann Smith</);
+  assert.match(mail.body, /Customer: Ann Smith \(Striven 7001, matched by email\) https:\/\/acme\.striven\.com\/next\/crm#\/customers\/7001/);
   assert.match(mail.htmlBody, /Ann Smith/);
   assert.match(mail.htmlBody, /1 King St, Toronto, ON, M5H 1A1/);
   assert.match(mail.htmlBody, /\$2,000\.00/);

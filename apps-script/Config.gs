@@ -26,7 +26,9 @@ const SECRET_NAMES = {
 
 const CONFIG = {
   NOTIFY_EMAILS: '',                 // comma-separated; order summaries and problems are emailed here (blank = Log sheet only)
-  STRIVEN_WEB_URL: '',               // e.g. https://yourcompany.striven.com — adds sales order links to emails
+  STRIVEN_WEB_URL: '',               // e.g. https://yourcompany.striven.com — adds Striven links to emails
+  STRIVEN_SO_PATH: '/next/crm#/sales-orders/{id}',   // page paths under STRIVEN_WEB_URL
+  STRIVEN_CUSTOMER_PATH: '/next/crm#/customers/{id}',
 
   // Where the Striven data already lives (read only). Blank ID = this spreadsheet.
   // Defaults: the tabs kept up to date in the "Shopify/Striven SYNC" sheet.
