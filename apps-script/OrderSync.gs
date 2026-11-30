@@ -196,71 +196,60 @@ function esc_(v) { return String(v === null || v === undefined ? '' : v).replace
 function cad_(n) { return '$' + Number(n || 0).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
 /**
- * Email-safe HTML for the run summary, in the Classic Fireplace & BBQ Store style used by the task-mapping
- * emails: charcoal header with red top border, warm grey panels, bordered tables, charcoal footer.
+ * Email-safe HTML for the run summary: Classic Fireplace & BBQ Store header (charcoal with red line),
+ * then one clean block per order — heading, one-line summary, details, items, totals. Minimal lines.
  */
 function ordersHtml_(created, problems) {
-  const C = { page: '#f4f3f1', card: '#ffffff', dark: '#202020', red: '#b42b2f', panel: '#f6f5f3', panelLine: '#e2e0dc', line: '#dddddd',
-    labelBg: '#f3f3f3', text: '#222222', muted: '#666666', alertBg: '#fff5f5', alertText: '#8f2024', okBg: '#f1f8f1', okText: '#28632f', warnBg: '#fff7ed', warnText: '#92400e' };
-  const cell = 'padding:9px 12px;border-bottom:1px solid ' + C.line + ';font-size:13px;line-height:19px;vertical-align:top;';
-  const row = function (l, v) {
-    return '<tr><td width="22%" style="' + cell + 'background:' + C.labelBg + ';border-right:1px solid ' + C.line + ';font-weight:700;color:' + C.text + ';">' + l + '</td>' +
-      '<td style="' + cell + 'color:' + C.text + ';">' + v + '</td></tr>';
+  const C = { page: '#f4f3f1', dark: '#202020', red: '#b42b2f', text: '#222222', muted: '#6b6b6b', hair: '#ececec', ok: '#28632f', warn: '#9a5b00' };
+  const kv = function (l, v) {
+    return '<tr><td width="96" style="padding:5px 0;font-size:13px;color:' + C.muted + ';vertical-align:top;">' + l + '</td>' +
+      '<td style="padding:5px 0;font-size:14px;color:' + C.text + ';line-height:20px;vertical-align:top;">' + v + '</td></tr>';
   };
-  const card = function (c) {
+  const block = function (c, i) {
     const link = soLink_(c);
-    const lines = c.lines.map(function (l) {
-      return '<tr><td style="' + cell + 'text-align:center;border-right:1px solid ' + C.line + ';">' + esc_(l.qty) + '</td>' +
-        '<td style="' + cell + 'border-right:1px solid ' + C.line + ';">' + esc_(l.description) + '</td>' +
-        '<td style="' + cell + 'text-align:right;white-space:nowrap;border-right:1px solid ' + C.line + ';">' + cad_(l.price) + '</td>' +
-        '<td style="' + cell + 'text-align:right;white-space:nowrap;">' + cad_(l.qty * l.price) + '</td></tr>';
+    const items = c.lines.map(function (l) {
+      return '<tr><td style="padding:8px 0;border-bottom:1px solid ' + C.hair + ';font-size:14px;color:' + C.text + ';">' +
+        (l.qty !== 1 ? '<span style="color:' + C.muted + ';">' + esc_(l.qty) + ' × </span>' : '') + esc_(l.description) + '</td>' +
+        '<td align="right" style="padding:8px 0;border-bottom:1px solid ' + C.hair + ';font-size:14px;color:' + C.text + ';white-space:nowrap;">' + cad_(l.qty * l.price) + '</td></tr>';
     }).join('');
-    const status = c.partiesMissing && c.partiesMissing.length
-      ? '<div style="margin-top:12px;background:' + C.warnBg + ';border-left:4px solid #f59e0b;padding:10px 13px;font-size:13px;color:' + C.warnText + ';"><strong>Check in Striven:</strong> Striven did not keep ' + esc_(c.partiesMissing.join(', ')) + '. Use “Re-apply contact &amp; addresses”.</div>'
-      : '<div style="margin-top:12px;background:' + C.okBg + ';border-left:4px solid ' + C.okText + ';padding:10px 13px;font-size:13px;color:' + C.okText + ';font-weight:700;">✔ Customer, contact, bill-to and ship-to are on the sales order.</div>';
-    return '<tr><td style="padding:0 24px 18px;">' +
-      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background:' + C.panel + ';border:1px solid ' + C.panelLine + ';"><tr><td style="padding:12px 14px;">' +
-        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>' +
-          '<td style="font-size:15px;font-weight:700;color:' + C.text + ';">Online Order ' + esc_(c.shopifyOrder) + ' &nbsp;→&nbsp; Striven SO ' + esc_(c.soNumber) + '</td>' +
-          (link ? '<td align="right" style="white-space:nowrap;"><a href="' + esc_(link) + '" style="display:inline-block;background:' + C.red + ';color:#ffffff;text-decoration:none;font-size:13px;font-weight:700;padding:8px 14px;">Open in Striven</a></td>' : '') +
-        '</tr></table>' +
-        '<div style="font-size:12px;color:' + C.muted + ';margin-top:4px;">' + esc_([c.type, c.status, c.rep && 'Rep: ' + c.rep].filter(Boolean).join(' · ')) + '</div>' +
-      '</td></tr></table>' +
-      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;border:1px solid ' + C.line + ';border-top:0;">' +
-        row('Customer', '<strong>' + esc_(c.customerName) + '</strong><br><span style="color:' + C.muted + ';font-size:12px;">Striven customer ' + esc_(c.customerId) + ' · ' + esc_(c.customerHow) + '</span>') +
-        row('Contact', esc_([c.contactName, c.email, c.phone].filter(Boolean).join(' · ') || '—')) +
-        row('Bill to', esc_(c.billTo || '—')) +
-        row('Ship to', esc_(c.shipTo || '—')) +
+    const ok = !(c.partiesMissing && c.partiesMissing.length);
+    return '<tr><td style="padding:' + (i ? '28px' : '8px') + ' 28px 0;">' +
+      (i ? '<div style="border-top:1px solid ' + C.hair + ';height:1px;line-height:1px;margin-bottom:24px;">&nbsp;</div>' : '') +
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>' +
+        '<td style="font-size:20px;font-weight:700;color:' + C.text + ';">Online Order ' + esc_(c.shopifyOrder) + '</td>' +
+        '<td align="right" style="font-size:14px;white-space:nowrap;">' + (link ? '<a href="' + esc_(link) + '" style="color:' + C.red + ';font-weight:700;text-decoration:none;">SO ' + esc_(c.soNumber) + ' ›</a>' : '<span style="font-weight:700;">SO ' + esc_(c.soNumber) + '</span>') + '</td>' +
+      '</tr></table>' +
+      '<div style="font-size:14px;color:' + C.muted + ';margin-top:4px;">' + esc_([c.customerName, c.total !== null && c.total !== undefined ? cad_(c.total) : '', c.shipTo === 'Pickup' ? 'Pickup' : 'Delivery'].filter(Boolean).join('  ·  ')) + '</div>' +
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:16px;">' +
+        kv('Customer', esc_(c.customerName) + ' <span style="color:' + C.muted + ';font-size:12px;">(#' + esc_(c.customerId) + ', ' + esc_(c.customerHow) + ')</span>') +
+        kv('Contact', esc_([c.contactName, c.email, c.phone].filter(Boolean).join(' · ') || '—')) +
+        kv('Bill to', esc_(c.billTo || '—')) +
+        kv('Ship to', esc_(c.shipTo || '—')) +
+        kv('Order', esc_([c.type, c.status, c.rep].filter(Boolean).join(' · '))) +
       '</table>' +
-      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;border:1px solid ' + C.line + ';margin-top:12px;">' +
-        '<tr><td width="10%" style="' + cell + 'background:' + C.labelBg + ';font-weight:700;text-align:center;border-right:1px solid ' + C.line + ';">Qty</td>' +
-        '<td style="' + cell + 'background:' + C.labelBg + ';font-weight:700;border-right:1px solid ' + C.line + ';">Item</td>' +
-        '<td width="16%" style="' + cell + 'background:' + C.labelBg + ';font-weight:700;text-align:right;border-right:1px solid ' + C.line + ';">Price</td>' +
-        '<td width="16%" style="' + cell + 'background:' + C.labelBg + ';font-weight:700;text-align:right;">Amount</td></tr>' + lines +
-        '<tr><td colspan="3" style="' + cell + 'text-align:right;color:' + C.muted + ';border-right:1px solid ' + C.line + ';">Pre-tax</td><td style="' + cell + 'text-align:right;font-weight:700;">' + cad_(c.pretax) + '</td></tr>' +
-        (c.total !== null && c.total !== undefined ? '<tr><td colspan="3" style="' + cell + 'text-align:right;color:' + C.muted + ';border-right:1px solid ' + C.line + ';">Shopify total (incl. tax)</td><td style="' + cell + 'text-align:right;">' + cad_(c.total) + '</td></tr>' : '') +
-      '</table>' + status +
+      '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:18px;">' +
+        '<tr><td style="padding:0 0 6px;border-bottom:1px solid ' + C.hair + ';font-size:12px;color:' + C.muted + ';text-transform:uppercase;letter-spacing:.5px;">Items</td><td style="border-bottom:1px solid ' + C.hair + ';"></td></tr>' + items +
+        '<tr><td style="padding:10px 0 2px;font-size:14px;color:' + C.muted + ';">Subtotal</td><td align="right" style="padding:10px 0 2px;font-size:15px;font-weight:700;color:' + C.text + ';">' + cad_(c.pretax) + '</td></tr>' +
+        (c.total !== null && c.total !== undefined ? '<tr><td style="padding:2px 0;font-size:13px;color:' + C.muted + ';">Total with tax (Shopify)</td><td align="right" style="padding:2px 0;font-size:13px;color:' + C.muted + ';">' + cad_(c.total) + '</td></tr>' : '') +
+      '</table>' +
+      '<div style="margin-top:14px;font-size:13px;color:' + (ok ? C.ok : C.warn) + ';">' + (ok ? '✓ Contact and addresses are on the sales order' : '! Striven did not keep ' + esc_(c.partiesMissing.join(', ')) + ' — use “Re-apply contact & addresses”') + '</div>' +
     '</td></tr>';
   };
   const attention = problems.length
-    ? '<tr><td style="padding:0 24px 18px;"><div style="background:' + C.alertBg + ';border-left:4px solid ' + C.red + ';padding:11px 13px;font-size:13px;line-height:21px;color:' + C.alertText + ';">' +
-      '<div style="font-weight:700;margin-bottom:4px;">Needs attention (' + problems.length + ')</div>' +
-      problems.map(function (p) { return '<div style="color:#B42318;font-weight:700;">❌ ' + esc_(p) + '</div>'; }).join('') + '</div></td></tr>' : '';
+    ? '<tr><td style="padding:8px 28px 0;"><div style="font-size:13px;font-weight:700;color:' + C.red + ';margin-bottom:6px;">Needs attention</div>' +
+      problems.map(function (p) { return '<div style="font-size:13px;color:' + C.text + ';padding:3px 0;line-height:19px;">• ' + esc_(p) + '</div>'; }).join('') +
+      '<div style="border-top:1px solid ' + C.hair + ';height:1px;line-height:1px;margin-top:18px;">&nbsp;</div></td></tr>' : '';
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getUrl();
   return '<!doctype html><html lang="en"><body style="margin:0;padding:0;background:' + C.page + ';font-family:Arial,Helvetica,sans-serif;color:' + C.text + ';">' +
-    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center" style="padding:20px 12px;">' +
-    '<table role="presentation" width="760" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:760px;background:' + C.card + ';">' +
-    '<tr><td style="background:' + C.dark + ';border-top:4px solid ' + C.red + ';padding:18px 24px;">' +
-      '<div style="font-size:18px;font-weight:700;color:#ffffff;">' + (created.length === 1 ? 'New Online Order in Striven' : created.length + ' New Online Orders in Striven') + '</div>' +
-      '<div style="font-size:12px;color:#aaaaaa;margin-top:3px;">Classic Fireplace &amp; BBQ Store · Shopify → Striven</div>' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center" style="padding:24px 12px;">' +
+    '<table role="presentation" width="640" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:640px;background:#ffffff;">' +
+    '<tr><td style="background:' + C.dark + ';border-top:3px solid ' + C.red + ';padding:14px 28px;">' +
+      '<span style="font-size:15px;font-weight:700;color:#ffffff;">Classic Fireplace &amp; BBQ Store</span>' +
+      '<span style="font-size:13px;color:#aaaaaa;">&nbsp;&nbsp;·&nbsp;&nbsp;' + (created.length === 1 ? 'New online order' : created.length + ' new online orders') + '</span>' +
     '</td></tr>' +
-    '<tr><td style="padding:20px 24px 12px;">' +
-      '<div style="font-size:12px;color:' + C.muted + ';font-style:italic;margin-bottom:10px;">This is an automated email notification from Classic Fireplace &amp; BBQ Store.</div>' +
-      '<div style="font-size:14px;line-height:21px;">' + created.length + ' Shopify order' + (created.length === 1 ? ' was' : 's were') + ' created in Striven' + (problems.length ? ', and ' + problems.length + ' need' + (problems.length === 1 ? 's' : '') + ' attention' : '') + '.</div>' +
-    '</td></tr>' +
-    attention + created.map(card).join('') +
-    '<tr><td style="padding:0 24px 22px;font-size:14px;"><a href="' + esc_(sheet) + '">Open the Orders sheet</a></td></tr>' +
-    '<tr><td style="background:' + C.dark + ';padding:12px 24px;text-align:center;"><div style="font-size:12px;font-weight:700;color:#ffffff;">Classic Fireplace &amp; BBQ Store</div></td></tr>' +
+    '<tr><td style="height:16px;line-height:16px;">&nbsp;</td></tr>' +
+    attention + created.map(block).join('') +
+    '<tr><td style="padding:28px 28px 24px;font-size:12px;color:' + C.muted + ';">Automated notification · <a href="' + esc_(sheet) + '" style="color:' + C.muted + ';">Orders sheet</a></td></tr>' +
     '</table></td></tr></table></body></html>';
 }
 

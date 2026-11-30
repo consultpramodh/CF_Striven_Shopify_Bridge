@@ -684,13 +684,12 @@ test('Each sync run emails one formatted summary (HTML + text) of the orders it 
   assert.equal(mail.to, 'ops@example.com');
   assert.match(mail.subject, /1 Shopify order\(s\) created in Striven, 1 need attention/);
   assert.match(mail.body, /Striven SO 30001 \(https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001\)/);
-  assert.match(mail.htmlBody, /Open in Striven/);
   assert.match(mail.htmlBody, /href="https:\/\/acme\.striven\.com\/next\/crm#\/sales-orders\/70001"/);
   assert.match(mail.htmlBody, /Ann Smith/);
   assert.match(mail.htmlBody, /1 King St, Toronto, ON, M5H 1A1/);
   assert.match(mail.htmlBody, /\$2,000\.00/);
-  assert.match(mail.htmlBody, /Needs attention \(1\)/);
-  assert.match(mail.htmlBody, /border-top:4px solid #b42b2f/, 'Classic Fireplace header');
+  assert.match(mail.htmlBody, /Needs attention/);
+  assert.match(mail.htmlBody, /border-top:3px solid #b42b2f/, 'Classic Fireplace header');
   assert.equal(mail.name, 'Classic Fireplace & BBQ Store');
   assert.ok(mail.htmlBody.includes('NO&lt;PE&gt;') && !mail.htmlBody.includes('NO<PE>'), 'order data is HTML-escaped');
   ctx.CONFIG.STRIVEN_WEB_URL = '';
