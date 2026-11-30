@@ -8,7 +8,7 @@ A small Google Apps Script project bound to a Google Sheet, for Classic Fireplac
 | `apps-script/PriceSync.gs` | Feature 1: price sync |
 | `apps-script/OrderSync.gs` | Feature 2: order sync |
 | `apps-script/Menu.gs` | Menu and one-click setup |
-| `tests/bridge.test.cjs` | 17 offline tests (`node tests/bridge.test.cjs`) |
+| `tests/bridge.test.cjs` | 18 offline tests (`node tests/bridge.test.cjs`) |
 
 ## Feature 1: Price sync
 
@@ -40,5 +40,5 @@ Every 15 minutes, newly paid Shopify orders are added to the **Orders** sheet. E
 1. Create a new Google Sheet. Open **Extensions → Apps Script** and paste in the four `.gs` files.
 2. In **Project Settings → Script Properties**, add the Shopify and Striven keys listed at the top of `Config.gs`.
 3. Striven data is read from the existing Striven Items, Customers and Customer Locations tabs. No report links are needed. By default `CONFIG` points at the current Shopify/Striven SYNC sheet; change `STRIVEN_DATA_SPREADSHEET_ID` to move to the Data Hub later.
-4. Reload the sheet and run **Shopify ↔ Striven → Setup**.
+4. Reload the sheet and run **Shopify ↔ Striven → Self-test (read-only)**. Every line should be ✅. Then run **Setup**.
 5. Before setting `ORDER_MODE` to `LIVE`, run **Order Sync → Check Striven field names**. Make sure `customerPayload_` and `salesOrderPayload_` in `OrderSync.gs` use the field names your Striven account returns; they haven't been confirmed against Striven yet.

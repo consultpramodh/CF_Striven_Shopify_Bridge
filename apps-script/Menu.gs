@@ -11,6 +11,7 @@ function onOpen() {
       .addItem('Sync orders now', 'syncOrders')
       .addItem('Check Striven field names (read-only)', 'checkStrivenFieldNames'))
     .addSeparator()
+    .addItem('Self-test (read-only)', 'selfTest')
     .addItem('Setup (sheets + schedule)', 'setup')
     .addToUi();
 }
@@ -29,4 +30,49 @@ function setup() {
   ScriptApp.newTrigger('checkManufacturerPrices').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(5).create();
   ScriptApp.newTrigger('syncOrders').timeBased().everyMinutes(15).create();
   log_('Setup complete. Order mode: ' + CONFIG.ORDER_MODE);
+}
+
+/**
+ * Read-only check of everything the two features need. Writes nothing to Shopify or Striven.
+ * Shows a pass/fail list and records it in the Log sheet.
+ */
+function selfTest() {
+  const results = [];
+  const check = function (name, fn) {
+    try { results.push('✅ ' + name + (function (r) { return r ? ': ' + r : ''; })(fn())); }
+    catch (e) { results.push('❌ ' + name + ': ' + e.message); }
+  };
+  const p = PropertiesService.getScriptProperties();
+  check('Script Properties', function () {
+    const missing = ['SHOPIFY_STORE_DOMAIN', 'STRIVEN_CLIENT_ID', 'STRIVEN_CLIENT_SECRET'].filter(function (k) { return !p.getProperty(k); });
+    if (!p.getProperty('SHOPIFY_ADMIN_TOKEN') && !(p.getProperty('SHOPIFY_CLIENT_ID') && p.getProperty('SHOPIFY_CLIENT_SECRET'))) missing.push('SHOPIFY_ADMIN_TOKEN');
+    if (missing.length) throw new Error('missing ' + missing.join(', '));
+    return 'all set';
+  });
+  check('Shopify connection', function () {
+    const d = shopify_('{ shop { name } productVariants(first: 1) { nodes { id } } }');
+    return 'connected to "' + d.shop.name + '"';
+  });
+  check('Striven connection', function () { strivenToken_(true); return 'token received'; });
+  const columns = function (tab, needed) {
+    const rows = readStriven_(tab);
+    const missing = needed.filter(function (names) { return !names.some(function (n) { return rows[0][n] !== undefined; }); }).map(function (n) { return n[0]; });
+    if (missing.length) throw new Error(rows.length + ' rows, but missing column(s): ' + missing.join(', '));
+    return rows.length + ' rows';
+  };
+  check('Striven items tab "' + CONFIG.STRIVEN_ITEMS_TAB + '"', function () {
+    return columns(CONFIG.STRIVEN_ITEMS_TAB, [['Id', 'ItemId', 'ItemID', 'Item ID'], ['ItemNumber', 'Item Number'], ['Price', 'ItemPrice', 'Item Price'],
+      ['MAPPricing', 'MAP Pricing', 'MAPPrice', 'MAP Price'], ['Manufacturer', 'ManufacturerName', 'Manufacturer Name']]);
+  });
+  check('Striven customers tab "' + CONFIG.STRIVEN_CUSTOMERS_TAB + '"', function () {
+    return columns(CONFIG.STRIVEN_CUSTOMERS_TAB, [['Customer ID', 'CustomerID', 'CustomerId', 'Id'], ['Email', 'Customer Email', 'Primary Email'], ['Phone', 'Primary Phone', 'Phone Number']]);
+  });
+  check('Striven locations tab "' + CONFIG.STRIVEN_LOCATIONS_TAB + '"', function () {
+    return columns(CONFIG.STRIVEN_LOCATIONS_TAB, [['Customer ID', 'CustomerID', 'CustomerId'], ['Address 1', 'Address1', 'Address Line 1', 'Street'], ['Postal Code', 'PostalCode', 'Zip', 'ZipCode']]);
+  });
+  check('Order mode', function () { return CONFIG.ORDER_MODE + (CONFIG.ORDER_MODE === 'LIVE' ? ' (creates customers and sales orders!)' : ' (writes nothing)'); });
+
+  log_('Self-test:\n' + results.join('\n'));
+  try { SpreadsheetApp.getUi().alert('Self-test', results.join('\n\n'), SpreadsheetApp.getUi().ButtonSet.OK); } catch (e) { /* run from editor/trigger */ }
+  return results;
 }

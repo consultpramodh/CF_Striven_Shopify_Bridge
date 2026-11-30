@@ -52,6 +52,7 @@ function fetch(url, opt = {}) {
   return res(404, 'not found');
 }
 function shopifyApi({ query, variables: v }) {
+  if (query.includes('shop { name }')) return { data: { shop: { name: 'Classic Fireplace' }, productVariants: { nodes: [] } } };
   if (query.includes('productVariants(')) return { data: { productVariants: { nodes: shop.variants, pageInfo: { hasNextPage: false } } } };
   if (query.includes('productVariant(')) { const x = shop.variants.find(s => s.id === v.id); return { data: { productVariant: x && { id: x.id, sku: x.sku, price: x.price, compareAtPrice: x.compareAtPrice, product: { id: 'P', status: x.product.status } } } }; }
   if (query.includes('productVariantsBulkUpdate')) { v.v.forEach(u => { shop.variants.find(s => s.id === u.id).price = u.price; shop.priceUpdates.push(u); }); return { data: { productVariantsBulkUpdate: { userErrors: [] } } }; }
@@ -272,6 +273,18 @@ test('Setup creates the sheets and one set of schedules', () => {
   ctx.setup(); ctx.setup();
   assert.ok(book['Manufacturer Sites'] && book['Orders']);
   assert.deepEqual(triggers.sort(), ['buildVariance', 'checkManufacturerPrices', 'syncOrders']);
+});
+
+test('Self-test passes when everything is in place and names what is missing otherwise', () => {
+  let r = ctx.selfTest();
+  assert.ok(r.every(x => x.startsWith('✅')), r.join('\n'));
+  assert.match(r[1], /connected to "Classic Fireplace"/);
+  delete props.STRIVEN_CLIENT_SECRET;
+  strivenBook['Striven Customer Locations'] = new Sheet('Striven Customer Locations', [['Customer ID', 'City'], [1, 'Toronto']]);
+  r = ctx.selfTest();
+  assert.match(r[0], /❌ Script Properties: missing STRIVEN_CLIENT_SECRET/);
+  assert.match(r[5], /❌ .*missing column\(s\): Address 1, Postal Code/);
+  assert.equal(shop.priceUpdates.length + striven.salesOrders.length + striven.customersCreated.length, 0, 'read-only');
 });
 
 console.log('TOTAL ' + passed + ' passed');
