@@ -101,7 +101,15 @@ function processOrder_(t, r, data) {
 
   // Customer: a typed-in Striven Customer ID wins; otherwise match.
   const typed = String(r['Striven Customer'] || '').trim();
-  const match = /^\d+$/.test(typed) ? { id: Number(typed), how: 'entered manually' } : matchCustomer_(o, data);
+  let match = /^\d+$/.test(typed) ? { id: Number(typed), how: 'entered manually' } : matchCustomer_(o, data);
+  // No match in the report tabs: ask Striven directly whether a contact already has this email.
+  let orphanContactId = 0;
+  if (!match.id && !match.ambiguous) {
+    const byContact = findByContactEmail_(o.email);
+    if (byContact.customerId) match = { id: byContact.customerId, how: byContact.how };
+    else if (byContact.ambiguous) match = { ambiguous: byContact.ambiguous };
+    else orphanContactId = byContact.orphanContactId || 0;
+  }
   if (match.ambiguous) return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Customer Match': match.ambiguous, 'Message': match.ambiguous + '. Type the correct Striven Customer ID in "Striven Customer" and set Status to NEW.', 'Updated': new Date() });
   const subtotal = lines.reduce(function (s, l) { return s + l.qty * l.price; }, 0);
 
@@ -109,7 +117,7 @@ function processOrder_(t, r, data) {
     return updateRow_(t, r, {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
       'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' + (incompleteCreatedCustomers_()[match.id] ? '; would complete its profile: ' + profilePlan_(o) : '')
-        : 'Would create new customer "' + customerName_(o) + '" with ' + profilePlan_(o),
+        : 'Would create new customer "' + customerName_(o) + '" with ' + profilePlan_(o) + (orphanContactId ? ' (linking existing contact ' + orphanContactId + ')' : ''),
       'Message': 'Would create "Online Order ' + o.name + '" (' + STATUS_NAMES_[CONFIG.SALES_ORDER_STATUS_ID] + ', not invoiced) with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeExample_(exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
     });
   }
@@ -118,16 +126,16 @@ function processOrder_(t, r, data) {
   updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
   let customerId = match.id, how = match.how, profile = null;
   if (!customerId) {
-    customerId = createCustomer_(o, data);
+    profile = createCustomer_(o, data, orphanContactId);
+    customerId = profile.id;
     how = 'new customer created';
-  }
-  updateRow_(t, r, { 'Striven Customer': customerId, 'Customer Match': how });
-  // New (or earlier, incomplete) customers created here get their full profile; others are never changed.
-  if (how === 'new customer created' || incompleteCreatedCustomers_()[customerId]) {
+  } else if (incompleteCreatedCustomers_()[customerId]) {
+    // Created here earlier without a full profile (e.g. 63491): complete it. Other customers are never changed.
     profile = completeCustomer_(customerId, o);
-    updateRow_(t, r, { 'Customer Match': how + '; profile complete (contact ' + (profile.contactId || '-') + ', bill-to ' + (profile.billToId || '-') + ', ship-to ' + (profile.shipToId || '-') + ')' });
   }
+  updateRow_(t, r, { 'Striven Customer': customerId, 'Customer Match': how + (profile ? '; profile complete (contact ' + (profile.contactId || '-') + ', bill-to ' + (profile.billToId || '-') + ', ship-to ' + (profile.shipToId || '-') + ')' : '') });
   const soBody = salesOrderPayload_(o, customerId, lines, ex);
+  if (profile && profile.contactId) soBody.contact = { id: profile.contactId };
   if (profile && profile.billToId) soBody.billToLocation = { id: profile.billToId };
   if (profile && profile.shipToId) soBody.shipToLocation = { id: profile.shipToId };
   const so = striven_('post', '/v1/sales-orders', soBody);
@@ -213,29 +221,110 @@ function matchCustomer_(o, data) {
   return {};
 }
 
-function createCustomer_(o, data) {
-  const body = customerPayload_(o);
-  const tpl = templateCustomer_();
-  body.status = { id: tpl.statusId };
-  const a0 = o.billingAddress || o.shippingAddress || {};
-  const ph = phoneEntry_(o.phone || (o.customer && o.customer.phone) || a0.phone);
-  if (ph) body.phones = [ph];
-  const c = striven_('post', '/v1/customers', body);
-  const id = Number(c && (c.Id || c.id));
-  if (!id) throw new Error('Striven did not return a new customer ID.');
-  // Remember the new customer at once so this customer's next order matches it.
-  const a = o.shippingAddress || o.billingAddress || {};
-  const remember = function (map, key) { if (key) map[key] = [id]; };
-  remember(data.byEmail, email_(o.email));
-  remember(data.byPhone, phone_(o.phone || a.phone));
-  remember(data.byAddress, address_(a.address1, a.zip));
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ss.getSheetByName(SHEETS.NEW_CUSTOMERS) || writeSheet_(SHEETS.NEW_CUSTOMERS, NEW_CUSTOMER_HEADERS, []);
-  sh.appendRow([id, customerName_(o), o.email || '', o.phone || a.phone || '', a.address1 || '', a.zip || '', new Date(), o.name]);
-  log_('Created Striven customer ' + id + ' for ' + o.name);
-  return id;
+/**
+ * Looks the email up among Striven contacts (POST /v1/contacts/search). Striven allows one contact per email,
+ * so this finds customers the report tabs miss. Returns { customerId } when the contact belongs to exactly one
+ * active customer, { ambiguous } for several, { orphanContactId } for a contact with no customer, or {}.
+ */
+function findByContactEmail_(email) {
+  email = email_(email);
+  if (!email) return {};
+  const res = striven_('post', '/v1/contacts/search', { Email: email, PageIndex: 0, PageSize: 5 }) || {};
+  const hits = (res.data || res.Data || []).filter(function (c) { return c.active !== false && c.Active !== false; });
+  if (!hits.length) return {};
+  const customers = {}, orphans = [];
+  hits.forEach(function (h) {
+    const c = striven_('get', '/v1/contacts/' + (h.id || h.Id)) || {};
+    const assoc = (c.customerAssociations || []).filter(function (a) { return a && a.customer && a.customer.id && a.active !== false; });
+    if (!assoc.length) orphans.push(Number(c.id || h.id || h.Id));
+    assoc.forEach(function (a) { customers[a.customer.id] = a.customer.name || ''; });
+  });
+  const ids = Object.keys(customers).map(Number);
+  if (ids.length === 1) return { customerId: ids[0], customerName: customers[ids[0]], how: 'matched by email (Striven contact)' };
+  if (ids.length > 1) return { ambiguous: 'email belongs to contacts of ' + ids.length + ' Striven customers: ' + ids.join(', ') };
+  return { orphanContactId: orphans[0] };
 }
 
+/**
+ * Creates a complete customer in one call (POST /v1/customers/create): name, email (creates the primary
+ * contact), phone, bill-to and ship-to locations, status. An existing contact with this email that has no
+ * customer is linked instead, because Striven allows only one contact per email.
+ * Returns { id, contactId, billToId, shipToId }.
+ */
+function createCustomer_(o, data, orphanContactId) {
+  const tpl = templateCustomer_();
+  const bill = o.billingAddress || o.shippingAddress || {};
+  const ship = o.shippingAddress || o.billingAddress || {};
+  const company = String(bill.company || '').trim();
+  const first = (o.customer && o.customer.firstName) || String(bill.name || '').split(' ')[0] || customerName_(o);
+  const last = (o.customer && o.customer.lastName) || String(bill.name || '').split(' ').slice(1).join(' ');
+  const phone = phone_(o.phone || (o.customer && o.customer.phone) || ship.phone || bill.phone);
+  const body = { FirstName: first, LastName: last, IsConsumerAccount: !company, Status: { Id: tpl.statusId } };
+  if (company) body.CustomerName = company;
+  if (!orphanContactId && email_(o.email)) body.Email = email_(o.email);
+  if (phone) { body.CountryDialCode = 1; body.Phone = formatPhone_(phone); }
+  if (bill.address1) {
+    body.PrimaryLocation = location_(bill, customerName_(o));
+    body.BillToLocation = location_(bill, customerName_(o));
+    if (ship.address1 && address_(ship.address1, ship.zip) !== address_(bill.address1, bill.zip)) body.ShipToLocation = location_(ship, 'Ship to - ' + ship.address1);
+    else body.ShipToSameAsBillTo = true;
+  }
+  const c = striven_('post', '/v1/customers/create', body) || {};
+  const id = Number(c.id || c.Id);
+  if (!id) throw new Error('Striven did not return a new customer ID.');
+  const out = { id: id, contactId: Number(c.primaryContact && c.primaryContact.id) || 0,
+    billToId: Number(c.billToLocation && c.billToLocation.id) || 0, shipToId: Number(c.shipToLocation && c.shipToLocation.id) || 0 };
+  if (orphanContactId) { associateContact_(orphanContactId, id); out.contactId = orphanContactId; }
+  ensureMobilePhones_(id, out.contactId);
+
+  // Remember the new customer at once so this customer's next order matches it.
+  const remember = function (map, key) { if (key) map[key] = [id]; };
+  remember(data.byEmail, email_(o.email));
+  remember(data.byPhone, phone);
+  remember(data.byAddress, address_(ship.address1, ship.zip));
+  remember(data.byAddress, address_(bill.address1, bill.zip));
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEETS.NEW_CUSTOMERS) || writeSheet_(SHEETS.NEW_CUSTOMERS, NEW_CUSTOMER_HEADERS, []);
+  sh.appendRow([id, customerName_(o), o.email || '', phone, ship.address1 || '', ship.zip || '', new Date(), o.name]);
+  markProfileComplete_(id, out);
+  log_('Created Striven customer ' + id + ' for ' + o.name + ' (contact ' + (out.contactId || '-') + ', bill-to ' + (out.billToId || '-') + ', ship-to ' + (out.shipToId || '-') + ').');
+  return out;
+}
+
+/** Striven Location (customer create): address fields plus a location name. */
+function location_(a, name) {
+  const ad = strivenAddress_(a);
+  return { LocationName: name, Address1: ad.address1, Address2: ad.address2, City: ad.city, State: ad.state, PostalCode: ad.postalCode, Country: ad.country };
+}
+
+function formatPhone_(d) { return '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6); }
+
+/** POST /v1/contacts/{id}/associate-customer — links a contact as the customer's primary contact. */
+function associateContact_(contactId, customerId) {
+  striven_('post', '/v1/contacts/' + contactId + '/associate-customer', { Customer: { Id: customerId }, IsPrimary: true, Active: true });
+  log_('Linked Striven contact ' + contactId + ' to customer ' + customerId + ' as primary contact.');
+}
+
+/**
+ * Sets phone type Mobile on the new customer's and contact's phones (customers/create takes a plain phone).
+ * Uses the documented create-or-update POSTs. A failure here is only logged: the profile is otherwise complete.
+ */
+function ensureMobilePhones_(customerId, contactId) {
+  const typeId = templateCustomer_().phoneTypeId;
+  if (!typeId) return;
+  const fix = function (record) {
+    let changed = false;
+    (record.phones || []).forEach(function (ph) { if (!ph.phoneType || Number(ph.phoneType.id) !== typeId) { ph.phoneType = { id: typeId }; changed = true; } });
+    return changed;
+  };
+  try {
+    const cust = striven_('get', '/v1/customers/' + customerId);
+    if (cust && fix(cust)) striven_('post', '/v1/customers', cust);
+    if (contactId) {
+      const contact = striven_('get', '/v1/contacts/' + contactId);
+      if (contact && fix(contact)) striven_('post', '/v1/contacts', contact);
+    }
+  } catch (e) { log_('Warning: could not set phone type Mobile for customer ' + customerId + ': ' + e.message); }
+}
 
 /** Status from the template customer and the phone type named CONFIG.PHONE_TYPE_NAME (read once, then cached). */
 function templateCustomer_() {
@@ -294,79 +383,78 @@ function postal_(zip) {
 }
 
 /**
- * Completes the profile of a customer this project created: primary contact (name, email, phone),
- * bill-to location (billing address) and ship-to location (delivery address, if different), set as
- * the customer's bill-to/ship-to. Every step checks what already exists, so re-running only fills gaps.
- * Returns { contactId, billToId, shipToId }.
+ * Completes a customer this project created earlier without a full profile (e.g. 63491): primary contact,
+ * bill-to and ship-to locations (POST /v1/customers/{id}/location), set on the customer. Each step checks
+ * what exists first, so re-running only fills gaps. Returns { contactId, billToId, shipToId }.
  */
 function completeCustomer_(customerId, o) {
-  const name = customerName_(o);
+  const existing = striven_('get', '/v1/customers/' + customerId) || {};
+  const name = String(existing.name || existing.Name || customerName_(o)).trim();
   const bill = o.billingAddress || o.shippingAddress || {};
   const ship = o.shippingAddress || o.billingAddress || {};
-  const phone = phoneEntry_(o.phone || (o.customer && o.customer.phone) || ship.phone || bill.phone);
   const out = {};
 
-  // 1. Primary contact.
-  const contacts = [].concat(striven_('get', '/v1/customers/' + customerId + '/contacts') || []);
-  const list = Array.isArray(contacts[0]) ? contacts[0] : (contacts[0] && (contacts[0].data || contacts[0].Data)) || contacts;
-  const email = email_(o.email);
-  const existing = list.filter(function (c) { return c && JSON.stringify(c).toLowerCase().indexOf(email || '\u0000') !== -1; })[0] || (list.length === 1 ? list[0] : null);
-  if (existing && (existing.id || existing.Id)) out.contactId = Number(existing.id || existing.Id);
-  else if (email || phone) {
-    const first = (o.customer && o.customer.firstName) || String(bill.name || name).split(' ')[0];
-    const last = (o.customer && o.customer.lastName) || String(bill.name || name).split(' ').slice(1).join(' ');
-    const contact = { firstName: first, lastName: last, customerAssociations: [{ customer: { id: customerId }, isPrimary: true, active: true }] };
-    if (email) contact.emails = [{ email: email, isPrimary: true, active: true }];
-    if (phone) contact.phones = [phone];
-    let c;
-    try { c = striven_('post', '/v1/contacts', contact); }
-    catch (e) {
-      // Striven rejects a second contact with the same email and names the existing one.
-      const dup = /Duplicate contact[\s\S]*?ContactID:\s*(\d+)/i.exec(e.message);
-      if (!dup) throw e;
-      c = { id: linkExistingContact_(Number(dup[1]), customerId) };
-    }
-    out.contactId = Number(c && (c.id || c.Id));
+  // 1. Primary contact: the contact with this email if there is one (Striven allows one per email).
+  const found = findByContactEmail_(o.email);
+  if (found.customerId && found.customerId !== customerId) {
+    throw new Error('Email already belongs to a contact of Striven customer ' + found.customerId + (found.customerName ? ' (' + found.customerName + ')' : '') +
+      '. This may be the existing customer: type that ID in "Striven Customer" and set Status to NEW (customer ' + customerId + ' can then be removed in Striven).');
+  }
+  if (found.ambiguous) throw new Error(found.ambiguous + '. Link the right contact in Striven, then set Status to NEW.');
+  const contacts = striven_('get', '/v1/customers/' + customerId + '/contacts');
+  const list = Array.isArray(contacts) ? contacts : (contacts && (contacts.data || contacts.Data)) || [];
+  if (found.orphanContactId) { associateContact_(found.orphanContactId, customerId); out.contactId = found.orphanContactId; }
+  else if (found.customerId === customerId) out.contactId = Number((list[0] || {}).id || (list[0] || {}).Id) || 0;
+  else if (list.length) out.contactId = Number(list[0].id || list[0].Id);
+  else {
+    const phone = phoneEntry_(o.phone || (o.customer && o.customer.phone) || ship.phone || bill.phone);
+    const contact = { FirstName: (o.customer && o.customer.firstName) || String(bill.name || name).split(' ')[0],
+      LastName: (o.customer && o.customer.lastName) || String(bill.name || name).split(' ').slice(1).join(' ') };
+    if (email_(o.email)) contact.Emails = [{ Email: email_(o.email), IsPrimary: true, Active: true }];
+    if (phone) contact.Phones = [{ PhoneType: { Id: phone.phoneType.id }, Number: phone.number, IsPreferred: true, Active: true }];
+    const c = striven_('post', '/v1/contacts', contact) || {};
+    out.contactId = Number(c.id || c.Id);
     if (!out.contactId) throw new Error('Striven did not return the new contact ID.');
+    associateContact_(out.contactId, customerId);
   }
 
-  // 2. Locations (bill-to, and ship-to when the delivery address differs).
+  // 2. Locations.
   const locs = striven_('get', '/v1/customers/' + customerId + '/locations') || {};
   const rows = locs.data || locs.Data || [];
   const findLoc = function (a) {
     const key = address_(a.address1, a.zip);
     return rows.filter(function (l) {
       const ad = l.address || l.Address || {};
-      const street = ad.address1 || ad.Address1 || ad.addressLine1 || ad.line1;
-      const zip = ad.postalCode || ad.PostalCode || ad.zip || ad.zipCode;
+      const street = ad.address1 || ad.Address1;
+      const zip = ad.postalCode || ad.PostalCode;
       return key && (address_(street, zip) === key || fullAddress_(ad.fullAddress || ad.FullAddress, zip) === key);
     })[0];
   };
   const ensureLoc = function (a, label, primary) {
-    const found = findLoc(a);
-    if (found) return Number(found.id);
+    const hit = findLoc(a);
+    if (hit) return Number(hit.id || hit.Id);
     if (!a.address1) return 0;
-    // Locations are their own resource (each carries customer{id}); /v1/customers/{id}/locations is read-only (405).
-    const loc = { customer: { id: customerId }, name: label, isPrimary: primary, address: strivenAddress_(a) };
-    if (phone) loc.phones = [phone];
-    const l = striven_('post', '/v1/locations', loc);
-    const id = Number(l && (l.id || l.Id));
+    const ad = strivenAddress_(a);
+    const l = striven_('post', '/v1/customers/' + customerId + '/location', { Id: 0, Name: label, IsPrimary: primary,
+      Address: { Address1: ad.address1, Address2: ad.address2, City: ad.city, State: ad.state, PostalCode: ad.postalCode, Country: ad.country } }) || {};
+    const id = Number(l.id || l.Id);
     if (!id) throw new Error('Striven did not return the new location ID.');
-    rows.push({ id: id, address: loc.address });
+    rows.push({ id: id, address: { address1: ad.address1, postalCode: ad.postalCode } });
     return id;
   };
   out.billToId = ensureLoc(bill, name, true);
   out.shipToId = address_(ship.address1, ship.zip) === address_(bill.address1, bill.zip) ? out.billToId : ensureLoc(ship, 'Ship to - ' + (ship.address1 || ''), false);
 
-  // 3. Set bill-to/ship-to on the customer (full record round-trip, as Striven updates expect).
-  const cust = striven_('get', '/v1/customers/' + customerId);
-  const needBill = out.billToId && !(cust.billToLocation && Number(cust.billToLocation.id) === out.billToId);
-  const needShip = out.shipToId && !(cust.shipToLocation && Number(cust.shipToLocation.id) === out.shipToId);
-  if (needBill || needShip) {
-    if (out.billToId) cust.billToLocation = { id: out.billToId };
-    if (out.shipToId) cust.shipToLocation = { id: out.shipToId };
-    strivenUpdate_('customers', customerId, cust);
-  }
+  // 3. Bill-to/ship-to defaults on the customer (POST /v1/customers = full update). The sales order gets them either way.
+  try {
+    const cust = striven_('get', '/v1/customers/' + customerId);
+    if (cust && ((out.billToId && Number((cust.billToLocation || {}).id) !== out.billToId) || (out.shipToId && Number((cust.shipToLocation || {}).id) !== out.shipToId))) {
+      if (out.billToId) cust.billToLocation = { id: out.billToId };
+      if (out.shipToId) cust.shipToLocation = { id: out.shipToId };
+      striven_('post', '/v1/customers', cust);
+    }
+  } catch (e) { log_('Warning: could not set bill-to/ship-to defaults on customer ' + customerId + ': ' + e.message); }
+  ensureMobilePhones_(customerId, out.contactId);
   markProfileComplete_(customerId, out);
   return out;
 }
@@ -379,41 +467,6 @@ function profilePlan_(o) {
   if (bill.address1) parts.push('bill-to "' + bill.address1 + ', ' + (bill.zip || '') + '"');
   if (ship.address1 && address_(ship.address1, ship.zip) !== address_(bill.address1, bill.zip)) parts.push('ship-to "' + ship.address1 + ', ' + (ship.zip || '') + '"');
   return parts.join(', ');
-}
-
-/**
- * Links an existing Striven contact (same email) to this customer as its primary contact.
- * Refuses when the contact belongs to another customer: that customer may be the right one.
- */
-function linkExistingContact_(contactId, customerId) {
-  const contact = striven_('get', '/v1/contacts/' + contactId) || {};
-  const assoc = contact.customerAssociations || [];
-  const others = assoc.filter(function (a) { const id = Number(a && a.customer && a.customer.id); return id && id !== customerId && a.active !== false; });
-  if (others.length) {
-    throw new Error('Email already belongs to contact ' + contactId + ' of Striven customer ' + others.map(function (a) { return a.customer.id + (a.customer.name ? ' (' + a.customer.name + ')' : ''); }).join(', ') +
-      '. This may be an existing customer: type that ID in "Striven Customer" and set Status to NEW (customer ' + customerId + ' can then be removed in Striven).');
-  }
-  const mine = assoc.filter(function (a) { return Number(a && a.customer && a.customer.id) === customerId; })[0];
-  if (mine && mine.isPrimary && mine.active !== false) return contactId;
-  if (mine) { mine.isPrimary = true; mine.active = true; }
-  else assoc.push({ customer: { id: customerId }, isPrimary: true, active: true });
-  contact.customerAssociations = assoc;
-  strivenUpdate_('contacts', contactId, contact);
-  log_('Linked existing Striven contact ' + contactId + ' to customer ' + customerId + ' as primary contact.');
-  return contactId;
-}
-
-/**
- * Updates a Striven record. Some records accept PUT /v1/<resource>/<id> (sales orders do); others answer
- * 405 and are updated by POSTing the full record with its id to /v1/<resource>.
- */
-function strivenUpdate_(resource, id, record) {
-  record.id = Number(id);
-  try { return striven_('put', '/v1/' + resource + '/' + id, record); }
-  catch (e) {
-    if (!/failed \(405\)/.test(e.message)) throw e;
-    return striven_('post', '/v1/' + resource, record);
-  }
 }
 
 /** Records the completed profile in "Created Customers". */
@@ -441,15 +494,6 @@ function incompleteCreatedCustomers_() {
  * recorded in "Created Customers" for now.
  */
 
-function customerPayload_(o) {
-  const a = o.billingAddress || o.shippingAddress || {};
-  return {
-    name: customerName_(o),
-    isConsumerAccount: !a.company,
-    primaryAddress: strivenAddress_(a)
-  };
-}
-
 /**
  * Standard fields come from the example sales order (the one staff entered by hand): type, payment term,
  * sales rep, class, invoice format, A/R account, and the product lines' inventory location and class.
@@ -461,7 +505,8 @@ function salesOrderPayload_(o, customerId, lines, ex) {
     status: { id: CONFIG.SALES_ORDER_STATUS_ID },
     orderDate: Utilities.formatDate(new Date(o.createdAt), Session.getScriptTimeZone(), "yyyy-MM-dd'T'00:00:00"),
     customerPONumber: o.name,
-    customerNotes: o.note || '',
+    customerNotes: { notesText: o.note || '' },
+    internalNotes: { notesText: internalNotes_(o) },
     lineItems: lines.map(function (l) {
       const li = { item: { id: l.itemId }, description: l.description, qty: l.qty, price: l.price, taxable: l.taxable !== false };
       if (!l.isShipping && ex.lineInventoryLocation) li.inventoryLocation = ref_(ex.lineInventoryLocation);
@@ -475,6 +520,14 @@ function salesOrderPayload_(o, customerId, lines, ex) {
 
 /** Striven sales order status IDs, as verified by cf_taskmapping against their names. */
 const STATUS_NAMES_ = { 19: 'Quoted', 22: 'Approved', 25: 'In Progress' };
+
+/** Internal note: Shopify tax, customer contact details and ship-to address (Note object, NotesText). */
+function internalNotes_(o) {
+  const a = o.shippingAddress || {};
+  return ['From Shopify ' + o.name + '. Shopify tax: ' + money_(o.currentTotalTaxSet.shopMoney.amount).toFixed(2) + '.',
+    'Customer: ' + [customerName_(o), o.email, o.phone || a.phone].filter(Boolean).join(', '),
+    a.address1 ? 'Ship to: ' + [a.name, a.address1, a.address2, a.city, a.provinceCode, postal_(a.zip)].filter(Boolean).join(', ') : ''].filter(Boolean).join('\n');
+}
 
 const EXAMPLE_ORDER_FIELDS = ['type', 'paymentTerm', 'salesRep', 'lineItemsClass', 'invoiceFormat', 'format', 'arglAccount'];
 
