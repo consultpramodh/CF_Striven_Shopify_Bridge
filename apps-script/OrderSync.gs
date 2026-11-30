@@ -108,20 +108,29 @@ function processOrder_(t, r, data) {
   if (CONFIG.ORDER_MODE !== 'LIVE') {
     return updateRow_(t, r, {
       'Status': 'TESTED', 'Striven Customer': match.id || '',
-      'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' : 'Would create new customer: ' + customerName_(o),
+      'Customer Match': match.id ? 'Existing customer ' + match.id + ' (' + match.how + ')' + (incompleteCreatedCustomers_()[match.id] ? '; would complete its profile: ' + profilePlan_(o) : '')
+        : 'Would create new customer "' + customerName_(o) + '" with ' + profilePlan_(o),
       'Message': 'Would create "Online Order ' + o.name + '" with ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + shippingNote + '; ' + describeExample_(exampleOrder_(exampleSalesOrderFor_(lines, data))), 'Updated': new Date()
     });
   }
 
-  const ex = exampleOrder_(exampleSalesOrderFor_(lines, data)); newCustomerStatusId_(); // fail on missing settings before anything is created
+  const ex = exampleOrder_(exampleSalesOrderFor_(lines, data)); templateCustomer_(); // fail on missing settings before anything is created
   updateRow_(t, r, { 'Status': 'IN PROGRESS', 'Updated': new Date() });
-  let customerId = match.id, how = match.how;
+  let customerId = match.id, how = match.how, profile = null;
   if (!customerId) {
     customerId = createCustomer_(o, data);
     how = 'new customer created';
   }
   updateRow_(t, r, { 'Striven Customer': customerId, 'Customer Match': how });
-  const so = striven_('post', '/v1/sales-orders', salesOrderPayload_(o, customerId, lines, ex));
+  // New (or earlier, incomplete) customers created here get their full profile; others are never changed.
+  if (how === 'new customer created' || incompleteCreatedCustomers_()[customerId]) {
+    profile = completeCustomer_(customerId, o);
+    updateRow_(t, r, { 'Customer Match': how + '; profile complete (contact ' + (profile.contactId || '-') + ', bill-to ' + (profile.billToId || '-') + ', ship-to ' + (profile.shipToId || '-') + ')' });
+  }
+  const soBody = salesOrderPayload_(o, customerId, lines, ex);
+  if (profile && profile.billToId) soBody.billToLocation = { id: profile.billToId };
+  if (profile && profile.shipToId) soBody.shipToLocation = { id: profile.shipToId };
+  const so = striven_('post', '/v1/sales-orders', soBody);
   const soNumber = so && (so.orderNumber || so.OrderNumber || so.id || so.Id);
   if (!soNumber) throw new Error('Striven did not return a sales order number. Check Striven before retrying.');
   updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'Type "' + ex.type.name + '", ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2), 'Updated': new Date() });
@@ -206,7 +215,11 @@ function matchCustomer_(o, data) {
 
 function createCustomer_(o, data) {
   const body = customerPayload_(o);
-  body.status = { id: newCustomerStatusId_() };
+  const tpl = templateCustomer_();
+  body.status = { id: tpl.statusId };
+  const a0 = o.billingAddress || o.shippingAddress || {};
+  const ph = phoneEntry_(o.phone || (o.customer && o.customer.phone) || a0.phone);
+  if (ph) body.phones = [ph];
   const c = striven_('post', '/v1/customers', body);
   const id = Number(c && (c.Id || c.id));
   if (!id) throw new Error('Striven did not return a new customer ID.');
@@ -224,19 +237,129 @@ function createCustomer_(o, data) {
 }
 
 
-/** Striven requires a customer status: the configured one, or the template customer's (read once, then cached). */
-function newCustomerStatusId_() {
-  if (CONFIG.NEW_CUSTOMER_STATUS_ID) return CONFIG.NEW_CUSTOMER_STATUS_ID;
+/** Status and phone type copied from the template customer (read once, then cached). */
+function templateCustomer_() {
   const p = PropertiesService.getScriptProperties();
-  const key = 'CUSTOMER_STATUS_FROM_' + CONFIG.TEMPLATE_CUSTOMER_ID;
-  if (p.getProperty(key)) return Number(p.getProperty(key));
-  const t = striven_('get', '/v1/customers/' + CONFIG.TEMPLATE_CUSTOMER_ID);
-  const st = t && (t.status || t.Status);
-  const id = Number(st && (st.id || st.Id));
-  if (!id) throw new Error('Template customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + ' has no status; set CONFIG.NEW_CUSTOMER_STATUS_ID.');
-  p.setProperty(key, String(id));
-  log_('New customers will use status ' + id + ' "' + (st.name || st.Name || '') + '" (copied from customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + ').');
-  return id;
+  const key = 'CUSTOMER_TEMPLATE_V2_' + CONFIG.TEMPLATE_CUSTOMER_ID;
+  if (p.getProperty(key)) return JSON.parse(p.getProperty(key));
+  const c = striven_('get', '/v1/customers/' + CONFIG.TEMPLATE_CUSTOMER_ID) || {};
+  const phone = (c.phones || []).filter(function (x) { return x && x.phoneType && x.phoneType.id; })[0];
+  const tpl = { statusId: Number(c.status && c.status.id), statusName: String(c.status && c.status.name || ''),
+    phoneTypeId: phone ? Number(phone.phoneType.id) : 0, phoneTypeName: phone ? String(phone.phoneType.name || '') : '' };
+  if (!tpl.statusId) throw new Error('Template customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + ' has no status; set CONFIG.TEMPLATE_CUSTOMER_ID to a normal customer.');
+  p.setProperty(key, JSON.stringify(tpl));
+  log_('New customers copy from customer ' + CONFIG.TEMPLATE_CUSTOMER_ID + ': status "' + tpl.statusName + '", phone type "' + (tpl.phoneTypeName || 'none') + '".');
+  return tpl;
+}
+
+/** Striven phone entry, e.g. "(416) 545-7025", using the template's phone type. */
+function phoneEntry_(raw) {
+  const d = phone_(raw), tpl = templateCustomer_();
+  if (!d || !tpl.phoneTypeId) return null;
+  return { phoneType: { id: tpl.phoneTypeId }, number: '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6), isPreferred: true, active: true };
+}
+
+/** Striven address from a Shopify address. */
+function strivenAddress_(a) {
+  return { address1: String(a.address1 || '').trim(), address2: String(a.address2 || '').trim(), city: String(a.city || '').trim(), state: a.provinceCode || '', postalCode: postal_(a.zip), country: a.countryCodeV2 || '' };
+}
+
+/** Canadian postal codes as "A1A 1A1"; anything else uppercased and trimmed. */
+function postal_(zip) {
+  const z = String(zip || '').toUpperCase().replace(/\s+/g, '');
+  return /^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(z) ? z.slice(0, 3) + ' ' + z.slice(3) : String(zip || '').trim().toUpperCase();
+}
+
+/**
+ * Completes the profile of a customer this project created: primary contact (name, email, phone),
+ * bill-to location (billing address) and ship-to location (delivery address, if different), set as
+ * the customer's bill-to/ship-to. Every step checks what already exists, so re-running only fills gaps.
+ * Returns { contactId, billToId, shipToId }.
+ */
+function completeCustomer_(customerId, o) {
+  const name = customerName_(o);
+  const bill = o.billingAddress || o.shippingAddress || {};
+  const ship = o.shippingAddress || o.billingAddress || {};
+  const phone = phoneEntry_(o.phone || (o.customer && o.customer.phone) || ship.phone || bill.phone);
+  const out = {};
+
+  // 1. Primary contact.
+  const contacts = [].concat(striven_('get', '/v1/customers/' + customerId + '/contacts') || []);
+  const list = Array.isArray(contacts[0]) ? contacts[0] : (contacts[0] && (contacts[0].data || contacts[0].Data)) || contacts;
+  const email = email_(o.email);
+  const existing = list.filter(function (c) { return c && JSON.stringify(c).toLowerCase().indexOf(email || '\u0000') !== -1; })[0] || (list.length === 1 ? list[0] : null);
+  if (existing && (existing.id || existing.Id)) out.contactId = Number(existing.id || existing.Id);
+  else if (email || phone) {
+    const first = (o.customer && o.customer.firstName) || String(bill.name || name).split(' ')[0];
+    const last = (o.customer && o.customer.lastName) || String(bill.name || name).split(' ').slice(1).join(' ');
+    const contact = { firstName: first, lastName: last, customerAssociations: [{ customer: { id: customerId }, isPrimary: true, active: true }] };
+    if (email) contact.emails = [{ email: email, isPrimary: true, active: true }];
+    if (phone) contact.phones = [phone];
+    const c = striven_('post', '/v1/contacts', contact);
+    out.contactId = Number(c && (c.id || c.Id));
+    if (!out.contactId) throw new Error('Striven did not return the new contact ID.');
+  }
+
+  // 2. Locations (bill-to, and ship-to when the delivery address differs).
+  const locs = striven_('get', '/v1/customers/' + customerId + '/locations') || {};
+  const rows = locs.data || locs.Data || [];
+  const findLoc = function (a) {
+    const key = address_(a.address1, a.zip);
+    return rows.filter(function (l) { const ad = l.address || {}; return key && address_(ad.address1, ad.postalCode) === key; })[0];
+  };
+  const ensureLoc = function (a, label, primary) {
+    const found = findLoc(a);
+    if (found) return Number(found.id);
+    if (!a.address1) return 0;
+    const loc = { name: label, isPrimary: primary, address: strivenAddress_(a) };
+    if (phone) loc.phones = [phone];
+    const l = striven_('post', '/v1/customers/' + customerId + '/locations', loc);
+    const id = Number(l && (l.id || l.Id));
+    if (!id) throw new Error('Striven did not return the new location ID.');
+    rows.push({ id: id, address: loc.address });
+    return id;
+  };
+  out.billToId = ensureLoc(bill, name, true);
+  out.shipToId = address_(ship.address1, ship.zip) === address_(bill.address1, bill.zip) ? out.billToId : ensureLoc(ship, 'Ship to - ' + (ship.address1 || ''), false);
+
+  // 3. Set bill-to/ship-to on the customer (full record round-trip, as Striven updates expect).
+  const cust = striven_('get', '/v1/customers/' + customerId);
+  const needBill = out.billToId && !(cust.billToLocation && Number(cust.billToLocation.id) === out.billToId);
+  const needShip = out.shipToId && !(cust.shipToLocation && Number(cust.shipToLocation.id) === out.shipToId);
+  if (needBill || needShip) {
+    if (out.billToId) cust.billToLocation = { id: out.billToId };
+    if (out.shipToId) cust.shipToLocation = { id: out.shipToId };
+    striven_('put', '/v1/customers/' + customerId, cust);
+  }
+  markProfileComplete_(customerId, out);
+  return out;
+}
+
+/** Plain-language list of the profile parts that would be created. */
+function profilePlan_(o) {
+  const bill = o.billingAddress || o.shippingAddress || {}, ship = o.shippingAddress || bill;
+  const phone = phone_(o.phone || (o.customer && o.customer.phone) || ship.phone || bill.phone);
+  const parts = ['contact (' + [email_(o.email) || 'no email', phone ? 'phone' : 'no phone'].join(', ') + ')'];
+  if (bill.address1) parts.push('bill-to "' + bill.address1 + ', ' + (bill.zip || '') + '"');
+  if (ship.address1 && address_(ship.address1, ship.zip) !== address_(bill.address1, bill.zip)) parts.push('ship-to "' + ship.address1 + ', ' + (ship.zip || '') + '"');
+  return parts.join(', ');
+}
+
+/** Records the completed profile in "Created Customers". */
+function markProfileComplete_(customerId, out) {
+  const t = readSheet_(SHEETS.NEW_CUSTOMERS);
+  if (!t.sheet) return;
+  if (t.headers.indexOf('Profile') === -1) { t.sheet.getRange(1, t.headers.length + 1).setValue('Profile'); t.headers.push('Profile'); }
+  t.rows.filter(function (r) { return Number(r['Customer ID']) === Number(customerId); }).forEach(function (r) {
+    updateRow_(t, r, { 'Profile': 'Complete: contact ' + (out.contactId || '-') + ', bill-to ' + (out.billToId || '-') + ', ship-to ' + (out.shipToId || '-') });
+  });
+}
+
+/** Customers this project created whose profile is not complete yet. */
+function incompleteCreatedCustomers_() {
+  const ids = {};
+  readSheet_(SHEETS.NEW_CUSTOMERS).rows.forEach(function (r) { if (!/^Complete/.test(String(r['Profile'] || ''))) ids[Number(r['Customer ID'])] = true; });
+  return ids;
 }
 
 
@@ -252,7 +375,7 @@ function customerPayload_(o) {
   return {
     name: customerName_(o),
     isConsumerAccount: !a.company,
-    primaryAddress: { address1: a.address1 || '', address2: a.address2 || '', city: a.city || '', state: a.provinceCode || '', postalCode: a.zip || '', country: a.countryCodeV2 || '' }
+    primaryAddress: strivenAddress_(a)
   };
 }
 

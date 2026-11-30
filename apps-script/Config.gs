@@ -53,8 +53,7 @@ const CONFIG = {
     { categoryStartsWith: 'BBQ', exampleSalesOrderId: 11451 }
   ],
   DEFAULT_EXAMPLE_SALES_ORDER_ID: 11451, // used when no line's category matches
-  NEW_CUSTOMER_STATUS_ID: 0,         // Striven status for customers created from Shopify (0 = copy from the template customer)
-  TEMPLATE_CUSTOMER_ID: 1,           // existing customer whose status new customers copy
+  TEMPLATE_CUSTOMER_ID: 61836,       // web customer staff created; new customers copy its status and phone type
   SHIPPING_ITEM_ID: 1,               // Striven item (Id from its Striven page URL .../items/<Id>) used for Shopify shipping; 0 = none
   TAG_SHOPIFY_ORDERS: true           // add "striven-so-<number>" to the Shopify order (needs write_orders)
 };

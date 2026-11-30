@@ -41,7 +41,8 @@ function reset() {
   };
   props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_x', STRIVEN_CLIENT_ID: 'id', STRIVEN_CLIENT_SECRET: 'sec' };
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
-  striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null };
+  striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null,
+    contacts: {}, locations: {}, contactsCreated: [], locationsCreated: [], customerUpdates: [], customerRecords: {}, failLocation: false };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
   ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.DEFAULT_EXAMPLE_SALES_ORDER_ID = 11451; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
@@ -76,7 +77,26 @@ function shopifyApi({ query, variables: v }) {
 function strivenApi(method, url, body) {
   if (url.startsWith('https://report.')) { const i = Number(url.match(/pageindex=(\d+)/)[1]); return res(200, striven.reportPages[i]); }
   if (method === 'get' && /\/v1\/items\/\d+$/.test(url)) { const id = Number(url.split('/').pop()); return id === 1 ? res(200, { id: 1, name: 'Delivery Charge' }) : res(404, 'not found'); }
-  if (method === 'get' && /\/v1\/customers\/1$/.test(url)) { striven.templateReads = (striven.templateReads || 0) + 1; return res(200, { id: 1, name: 'Template', status: { id: 3, name: 'Active' } }); }
+  if (method === 'get' && /\/v1\/customers\/61836$/.test(url)) { striven.templateReads = (striven.templateReads || 0) + 1; return res(200, { id: 61836, status: { id: 2, name: 'Active' }, phones: [{ id: 5, phoneType: { id: 4, name: 'Mobile' }, number: '(519) 555-0100' }] }); }
+  let m2;
+  if ((m2 = url.match(/\/v1\/customers\/(\d+)\/contacts$/)) && method === 'get') return res(200, (striven.contacts[m2[1]] || []));
+  if ((m2 = url.match(/\/v1\/customers\/(\d+)\/locations$/))) {
+    const list = (striven.locations[m2[1]] = striven.locations[m2[1]] || []);
+    if (method === 'get') return res(200, { totalCount: list.length, data: list });
+    if (striven.failLocation) return res(400, { message: 'Location rejected' });
+    const loc = Object.assign({ id: 9000 + Object.values(striven.locations).flat().length }, body); list.push(loc); striven.locationsCreated.push(loc);
+    return res(200, { id: loc.id });
+  }
+  if (url.endsWith('/v1/contacts') && method === 'post') {
+    const id = 5000 + striven.contactsCreated.length; striven.contactsCreated.push(body);
+    const cid = body.customerAssociations[0].customer.id; (striven.contacts[cid] = striven.contacts[cid] || []).push({ id, firstName: body.firstName, emails: body.emails });
+    return res(200, { id });
+  }
+  if ((m2 = url.match(/\/v1\/customers\/(\d+)$/))) {
+    const id = m2[1];
+    if (method === 'get') return res(200, striven.customerRecords[id] || { id: Number(id) });
+    if (method === 'put') { striven.customerUpdates.push(body); striven.customerRecords[id] = body; return res(200, body); }
+  }
   if (method === 'post' && url.endsWith('/v1/customers') && !body.status) return res(400, { message: 'Customer Status is required' });
   if (method === 'post' && url.endsWith('/v1/customers')) { striven.customersCreated.push(body); return res(200, { id: 8001, name: body.name }); }
   if (method === 'get' && /\/v1\/sales-orders\/(11451|28153)$/.test(url)) {
@@ -233,19 +253,60 @@ test('Match falls back to phone, then address', () => {
   assert.deepEqual(rows('Orders').map(r => [r['Striven Customer'], r['Customer Match']]), [[7001, 'matched by phone'], [7004, 'matched by address']]);
 });
 
-test('No match → new customer created once, and remembered for the next order', () => {
+test('No match → complete profile: customer, contact, bill-to and ship-to, used on the order', () => {
   live();
-  order({ email: 'new@example.com', customer: { firstName: 'Neil', lastName: 'New' }, shippingAddress: { address1: '9 Oak Ave', zip: 'K1A 0B1', city: 'Ottawa' } });
+  order({ email: 'new@example.com', phone: '+1 416 545 7025', customer: { firstName: 'Neil', lastName: 'New' },
+    billingAddress: { name: 'Neil New', address1: '6673 Snow Goose Lane', city: 'Mississauga', provinceCode: 'ON', zip: 'l5n 5h8', countryCodeV2: 'CA' },
+    shippingAddress: { name: 'Heloise New', address1: '1521 Rawlings Drive', city: 'Pickering', provinceCode: 'ON', zip: 'L1V 5A6', countryCodeV2: 'CA' } });
   order({ email: 'NEW@example.com' });
   ctx.syncOrders();
   assert.equal(striven.customersCreated.length, 1);
-  assert.deepEqual(striven.customersCreated[0], { name: 'Neil New', isConsumerAccount: true, status: { id: 3 },
-    primaryAddress: { address1: '9 Oak Ave', address2: '', city: 'Ottawa', state: '', postalCode: 'K1A 0B1', country: '' } });
-  assert.equal(striven.templateReads, 1, 'status copied from customer 1 once, then cached');
+  assert.deepEqual(striven.customersCreated[0], { name: 'Neil New', isConsumerAccount: true, status: { id: 2 },
+    primaryAddress: { address1: '6673 Snow Goose Lane', address2: '', city: 'Mississauga', state: 'ON', postalCode: 'L5N 5H8', country: 'CA' },
+    phones: [{ phoneType: { id: 4 }, number: '(416) 545-7025', isPreferred: true, active: true }] });
+  assert.deepEqual(striven.contactsCreated[0], { firstName: 'Neil', lastName: 'New', customerAssociations: [{ customer: { id: 8001 }, isPrimary: true, active: true }],
+    emails: [{ email: 'new@example.com', isPrimary: true, active: true }], phones: [{ phoneType: { id: 4 }, number: '(416) 545-7025', isPreferred: true, active: true }] });
+  assert.deepEqual(striven.locationsCreated.map(l => [l.name, l.isPrimary, l.address.address1, l.address.postalCode]),
+    [['Neil New', true, '6673 Snow Goose Lane', 'L5N 5H8'], ['Ship to - 1521 Rawlings Drive', false, '1521 Rawlings Drive', 'L1V 5A6']]);
+  const [bill, ship] = striven.locationsCreated.map(l => l.id);
+  assert.deepEqual([striven.customerUpdates[0].billToLocation, striven.customerUpdates[0].shipToLocation], [{ id: bill }, { id: ship }]);
+  assert.deepEqual([striven.salesOrders[0].billToLocation, striven.salesOrders[0].shipToLocation], [{ id: bill }, { id: ship }]);
+  assert.match(rows('Orders')[0]['Customer Match'], /new customer created; profile complete \(contact 5000, bill-to \d+, ship-to \d+\)/);
   assert.deepEqual(rows('Orders').map(r => r['Striven Customer']), [8001, 8001]);
-  assert.equal(rows('Orders')[1]['Customer Match'], 'matched by email');
-  assert.deepEqual(rows('Created Customers').map(r => [r['Customer ID'], r.Email]), [[8001, 'new@example.com']]);
+  assert.equal(rows('Orders')[1]['Customer Match'], 'matched by email', 'second order reuses the customer and does not redo the profile');
+  assert.equal(striven.contactsCreated.length, 1); assert.equal(striven.locationsCreated.length, 2);
+  assert.match(rows('Created Customers')[0].Profile, /^Complete/);
   assert.equal(strivenBook.Striven_Customers.data.length, 5, 'the shared Striven data is never written to');
+  assert.equal(striven.templateReads, 1, 'template customer read once, then cached');
+});
+
+test('TEST mode previews the profile it would create', () => {
+  order({ email: 'new@example.com', phone: '4165457025', shippingAddress: { address1: '9 Oak Ave', zip: 'K1A 0B1' } });
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[0]['Customer Match'], 'Would create new customer "Ann Smith" with contact (new@example.com, phone), bill-to "9 Oak Ave, K1A 0B1"');
+  assert.equal(striven.customersCreated.length + striven.contactsCreated.length + striven.locationsCreated.length, 0);
+});
+
+test('A failed profile step is finished on retry without duplicates (e.g. customer 63491)', () => {
+  live(); order({ email: 'half@example.com', shippingAddress: { address1: '5 Elm Rd', zip: 'M4M 4M4' } });
+  striven.failLocation = true;
+  ctx.syncOrders();
+  let r = rows('Orders')[0];
+  assert.equal(r.Status, 'NEEDS ATTENTION'); assert.match(r.Message, /locations failed \(400\)/); assert.equal(r['Striven Customer'], 8001);
+  assert.equal(striven.contactsCreated.length, 1); assert.equal(striven.salesOrders.length, 0);
+  striven.failLocation = false; setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  r = rows('Orders')[0];
+  assert.equal(r.Status, 'DONE'); assert.match(r['Customer Match'], /entered manually; profile complete/);
+  assert.equal(striven.customersCreated.length, 1); assert.equal(striven.contactsCreated.length, 1, 'existing contact reused'); assert.equal(striven.locationsCreated.length, 1);
+});
+
+test('Existing Striven customers are never modified', () => {
+  live(); order();
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[0].Status, 'DONE');
+  assert.equal(striven.contactsCreated.length + striven.locationsCreated.length + striven.customerUpdates.length, 0);
+  assert.equal(striven.salesOrders[0].billToLocation, undefined);
 });
 
 test('Several matching customers → needs attention; typed ID resolves it', () => {
