@@ -43,7 +43,7 @@ function reset() {
   shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null };
   pages = {}; calls = []; mails = []; triggers = []; tokenRequests = []; shopTokensUsed = [];
-  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_ID = 0; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.CONFIG.SHIPPING_ITEM_NUMBER = ''; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
 }
 const res = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
 
@@ -245,11 +245,14 @@ test('Unknown or ambiguous SKUs stop the order before anything is created', () =
   assert.equal(striven.customersCreated.length + striven.salesOrders.length, 0);
 });
 
-test('Shipping needs a configured item, then becomes a line', () => {
+test('Shipping uses the Striven item named by Item Number', () => {
   live(); order({ totalShippingPriceSet: { shopMoney: { amount: '75' } } });
   ctx.syncOrders();
-  assert.match(rows('Orders')[0].Message, /shipping 75.00/);
-  ctx.CONFIG.SHIPPING_ITEM_ID = 900; setCell('Orders', 0, 'Status', 'NEW');
+  assert.match(rows('Orders')[0].Message, /shipping 75.00 \(set CONFIG.SHIPPING_ITEM_NUMBER\)/);
+  ctx.CONFIG.SHIPPING_ITEM_NUMBER = 'nope'; setCell('Orders', 0, 'Status', 'NEW');
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /shipping item "nope" not found in Striven/);
+  ctx.CONFIG.SHIPPING_ITEM_NUMBER = 'ship'; setCell('Orders', 0, 'Status', 'NEW');
   ctx.syncOrders();
   assert.deepEqual(striven.salesOrders[0].LineItems[2], { Item: { Id: 900 }, Description: 'Shipping', Qty: 1, Price: 75 });
 });

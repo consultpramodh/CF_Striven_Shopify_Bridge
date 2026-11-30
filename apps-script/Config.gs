@@ -46,7 +46,7 @@ const CONFIG = {
   ORDER_START_DATE: '',              // ISO date; orders created before this are ignored (set at switch-over)
   ORDERS_PER_RUN: 10,
   SALES_ORDER_STATUS_ID: 19,         // Striven status for new sales orders (19 = Quoted)
-  SHIPPING_ITEM_ID: 0,               // Striven item used for Shopify shipping charges (0 = none)
+  SHIPPING_ITEM_NUMBER: '',          // Striven Item Number used for Shopify shipping charges, e.g. 'DELIVERY'
   TAG_SHOPIFY_ORDERS: true           // add "striven-so-<number>" to the Shopify order (needs write_orders)
 };
 

@@ -87,8 +87,10 @@ function processOrder_(t, r, data) {
   });
   const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
   if (shipping > 0) {
-    if (!CONFIG.SHIPPING_ITEM_ID) missing.push('shipping ' + shipping.toFixed(2) + ' (set CONFIG.SHIPPING_ITEM_ID)');
-    else lines.push({ itemId: CONFIG.SHIPPING_ITEM_ID, description: 'Shipping', qty: 1, price: shipping });
+    const shipIds = CONFIG.SHIPPING_ITEM_NUMBER ? (data.itemsBySku[sku_(CONFIG.SHIPPING_ITEM_NUMBER)] || []) : [];
+    if (!CONFIG.SHIPPING_ITEM_NUMBER) missing.push('shipping ' + shipping.toFixed(2) + ' (set CONFIG.SHIPPING_ITEM_NUMBER)');
+    else if (shipIds.length !== 1) missing.push('shipping item "' + CONFIG.SHIPPING_ITEM_NUMBER + '" ' + (shipIds.length ? 'matches ' + shipIds.length + ' Striven items' : 'not found in Striven'));
+    else lines.push({ itemId: shipIds[0], description: 'Shipping', qty: 1, price: shipping });
   }
   if (missing.length) return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Unmatched: ' + missing.join(', '), 'Updated': new Date() });
 
