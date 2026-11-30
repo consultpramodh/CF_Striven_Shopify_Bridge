@@ -53,7 +53,7 @@ These came from searching the manufacturers' own Canadian sites (2026-11-30). Th
 
 | Manufacturer | Product URL | Price Pattern | Notes |
 |---|---|---|---|
-| GOZNEY INC - US | `https://ca.gozney.com/search/suggest.json?q={mpn}&resources[type]=product&resources[limit]=1&resources[options][fields]=variants.sku` | `"price":"([0-9.]+)"` | Shopify store with CAD prices, searched by SKU. The most reliable row. |
+| GOZNEY INC - US | `https://ca.gozney.com/search/suggest.json?q={mpn}&resources[type]=product&resources[limit]=1&resources[options][fields]=variants.sku` | `"price":"([0-9.]+)"` | Shopify store with CAD prices, searched by SKU. Likely the most reliable row (not yet tested live). |
 | Wolf Steel Ltd. | `https://www.napoleon.com/en/ca/search?q={mpn}` | `MSRP[^0-9]{0,20}([0-9,]+(?:\.[0-9]{2})?)` | Napoleon's CA product pages show "MSRP $… CAD", but their URLs aren't built from the SKU, so this reads the first search result. Try it first. |
 | TRAEGER PELLET GRILLS CANADA INC | `https://www.traeger.com/ca/en/search?q={mpn}` | `\$\s?([0-9,]+\.[0-9]{2})` | Traeger's CA shop lists prices. This takes the first price in the search results. Try it first. |
 
