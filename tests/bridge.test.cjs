@@ -226,7 +226,7 @@ vm.createContext(ctx);
 for (const f of ['Config.gs', 'PriceSync.gs', 'OrderSync.gs', 'Menu.gs']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script', f), 'utf8').replace(/^const (CONFIG|SHEETS)\b/m, 'var $1'), ctx, { filename: f });
 
 /* ================= Feature 1: price sync ================= */
-const variant = (id, sku, price, compareAtPrice = null) => ({ id: 'gid://shopify/ProductVariant/' + id, sku, price: String(price), compareAtPrice, product: { title: 'Product ' + sku, status: 'ACTIVE' } });
+const variant = (id, sku, price, compareAtPrice = null) => ({ id: 'gid://shopify/ProductVariant/' + id, sku, price: String(price), compareAtPrice, product: { title: 'Product ' + sku, status: 'ACTIVE', onlineStoreUrl: 'https://shop.test/products/' + sku.toLowerCase() } });
 
 test('Reads price from JSON-LD, meta tags, and a custom pattern', () => {
   assert.equal(ctx.extractPrice_('<script type="application/ld+json">{"@type":"Product","offers":{"price":"1,299.00"}}</script>'), 1299);
@@ -322,15 +322,33 @@ test('Napoleon-style "find:" site: product links collected from listings/sitemap
   assert.equal(calls.filter(u => /view-all|sitemap|sm-1/.test(u)).length, 0, 'listings not re-read within the week');
 });
 
+test('Web price check skips products not published on the online store (and, if set, not available to buy)', () => {
+  props.ANTHROPIC_API_KEY = 'sk-test'; claude = { batches: [], status: 'in_progress', answers: {} };
+  shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'LOG-1', 50)];
+  shop.variants[0].product.onlineStoreUrl = null;
+  ctx.CONFIG.WEB_PRICE_MANUFACTURERS = ['Napoleon'];
+  const r = ctx.webPriceCheck();
+  assert.deepEqual([r.submitted, r.inStore], [1, 1]);
+  assert.match(claude.batches[0].requests[0].params.messages[0].content, /SKU: LOG-1/);
+  props.WEB_PRICE_BATCH = ''; props.WEB_PRICE_LAST_SUBMIT = '0'; delete props.WEB_PRICE_BATCH;
+  shop.variants[0].product.onlineStoreUrl = 'https://shop.test/p'; shop.variants[0].availableForSale = false;
+  ctx.CONFIG.WEB_PRICE_ONLY_AVAILABLE = true;
+  delete book['Web Prices'];
+  assert.equal(ctx.webPriceCheck().inStore, 1, 'not available to buy → skipped');
+  ctx.CONFIG.WEB_PRICE_ONLY_AVAILABLE = false;
+});
+
 test('Web price check: one daily batch of Napoleon products (most expensive first); results flag official and competitor differences', () => {
   props.ANTHROPIC_API_KEY = 'sk-test'; claude = { batches: [], status: 'in_progress', answers: {} };
   shop.variants = [variant(1, 'FP-100', 2199), variant(2, 'LOG-1', 50), variant(3, 'TFB-7', 900)];
   ctx.CONFIG.WEB_PRICE_MANUFACTURERS = ['Napoleon'];
   const sent = ctx.webPriceCheck();
-  assert.equal(sent.submitted, 2, 'only the manufacturer\'s products');
+  assert.equal(sent.submitted, 2, 'only the manufacturer\'s products that are on the online store');
+  assert.equal(sent.inStore, 2);
   const reqs = claude.batches[0].requests;
   assert.deepEqual(reqs.map(r => r.custom_id), ['p0', 'p1']);
   assert.match(reqs[0].params.messages[0].content, /Model \/ part number: NZ-100/);
+  assert.match(reqs[0].params.messages[0].content, /Our product page \(not a competitor\): https:\/\/shop\.test\/products\/fp-100/);
   assert.deepEqual(reqs[0].params.tools.map(t => t.type), ['web_search_20260209', 'web_fetch_20260209']);
   assert.deepEqual(reqs[0].params.tools[0].blocked_domains, ['classicfireplace.ca']);
   assert.equal(reqs[0].params.model, 'claude-opus-5-5');

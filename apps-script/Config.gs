@@ -45,7 +45,8 @@ const CONFIG = {
   MFR_PAGES_PER_RUN: 80,
   MFR_LIST_PAGES_MAX: 60,
   // Web price check (Claude + web search): official Canadian page and competitor prices, per product.
-  WEB_PRICE_MANUFACTURERS: ['Wolf Steel Ltd.'],   // Striven Manufacturer names to check (Wolf Steel = Napoleon)
+  WEB_PRICE_MANUFACTURERS: ['Wolf Steel Ltd.'],   // Striven Manufacturer names to check (Wolf Steel = Napoleon); only products published on the online store
+  WEB_PRICE_ONLY_AVAILABLE: false,   // true = only products that can be bought now (in stock or sold when out of stock)
   WEB_PRICE_PER_RUN: 25,             // products per daily batch, most expensive first
   WEB_PRICE_RECHECK_DAYS: 30,        // re-check a product after this many days
   WEB_PRICE_UNDERCUT_PCT: 2,         // flag when a competitor is this % or more below our Shopify price

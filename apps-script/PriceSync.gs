@@ -248,9 +248,10 @@ function fetchShopifyVariants_() {
   const out = [];
   let after = null;
   do {
-    const conn = shopify_('query($after: String) { productVariants(first: 100, after: $after) { nodes { id sku price compareAtPrice product { title status } } pageInfo { hasNextPage endCursor } } }', { after: after }).productVariants;
+    const conn = shopify_('query($after: String) { productVariants(first: 100, after: $after) { nodes { id sku price compareAtPrice availableForSale product { title status onlineStoreUrl } } pageInfo { hasNextPage endCursor } } }', { after: after }).productVariants;
     conn.nodes.forEach(function (n) {
-      if (n.product.status === 'ACTIVE') out.push({ id: n.id, sku: n.sku, price: n.price, compareAtPrice: n.compareAtPrice, title: n.product.title });
+      if (n.product.status === 'ACTIVE') out.push({ id: n.id, sku: n.sku, price: n.price, compareAtPrice: n.compareAtPrice, title: n.product.title,
+        onStore: !!n.product.onlineStoreUrl, storeUrl: n.product.onlineStoreUrl || '', forSale: n.availableForSale !== false });
     });
     after = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
   } while (after);
@@ -328,21 +329,25 @@ function submitWebPrices_() {
     if (r['Checked At'] && Date.now() - new Date(r['Checked At']).getTime() < CONFIG.WEB_PRICE_RECHECK_DAYS * 86400000) done[sku_(r['SKU'])] = true;
   });
   const picked = [], seen = {};
+  let inStore = 0;
   fetchShopifyVariants_().forEach(function (v) {
     const k = sku_(v.sku), list = items[k] || [];
-    if (!k || seen[k] || done[k] || list.length !== 1 || !want[String(list[0].manufacturer).trim().toLowerCase()]) return;
-    seen[k] = true;
-    picked.push({ sku: v.sku, title: v.title, price: money_(v.price), target: strivenTarget_(list[0]), model: list[0].mpn || list[0].number, name: list[0].name });
+    if (!k || seen[k] || list.length !== 1 || !want[String(list[0].manufacturer).trim().toLowerCase()]) return;
+    // Only what customers can see on the online store (and, if set, can buy now).
+    if (!v.onStore || (CONFIG.WEB_PRICE_ONLY_AVAILABLE && !v.forSale)) return;
+    seen[k] = true; inStore++;
+    if (done[k]) return;
+    picked.push({ sku: v.sku, title: v.title, storeUrl: v.storeUrl, price: money_(v.price), target: strivenTarget_(list[0]), model: list[0].mpn || list[0].number, name: list[0].name });
   });
   picked.sort(function (a, b) { return (b.price || 0) - (a.price || 0); });
   const batch = picked.slice(0, CONFIG.WEB_PRICE_PER_RUN);
-  if (!batch.length) { log_('Web price check: nothing due.'); return { submitted: 0 }; }
+  if (!batch.length) { log_('Web price check: nothing due (' + inStore + ' matching product(s) on the online store, all checked in the last ' + CONFIG.WEB_PRICE_RECHECK_DAYS + ' days).'); return { submitted: 0, inStore: inStore }; }
   const res = claude_('post', '/v1/messages/batches', { requests: batch.map(function (b, i) { return { custom_id: 'p' + i, params: webPriceRequest_(b) }; }) });
   const p = PropertiesService.getScriptProperties();
   p.setProperty('WEB_PRICE_BATCH', JSON.stringify({ id: res.id, products: batch, at: new Date().toISOString() }));
   p.setProperty('WEB_PRICE_LAST_SUBMIT', String(Date.now()));
-  log_('Web price check: sent ' + batch.length + ' product(s) to Claude (batch ' + res.id + '); ' + (picked.length - batch.length) + ' more waiting.');
-  return { submitted: batch.length, batch: res.id };
+  log_('Web price check: ' + inStore + ' matching product(s) on the online store; sent ' + batch.length + ' to Claude (batch ' + res.id + '); ' + (picked.length - batch.length) + ' more waiting.');
+  return { submitted: batch.length, batch: res.id, inStore: inStore };
 }
 
 /** One Messages API request: find the official Canadian price and competitor prices, answer as JSON. */
@@ -362,7 +367,7 @@ function webPriceRequest_(b) {
       'Finish with only one JSON object, no other text: {"official":{"price":number|null,"url":string|null,"note":string},' +
       '"competitors":[{"seller":string,"price":number,"url":string,"sale":boolean}],"confidence":"high"|"medium"|"low","notes":string}',
     messages: [{ role: 'user', content: 'Product: ' + b.title + '\nModel / part number: ' + b.model + (b.name ? '\nStriven name: ' + b.name : '') +
-      '\nOur Shopify SKU: ' + b.sku + '\nFind the official Canadian price and up to 5 Canadian competitor prices.' }]
+      '\nOur Shopify SKU: ' + b.sku + (b.storeUrl ? '\nOur product page (not a competitor): ' + b.storeUrl : '') + '\nFind the official Canadian price and up to 5 Canadian competitor prices.' }]
   };
 }
 
