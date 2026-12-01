@@ -47,12 +47,15 @@ const CONFIG = {
   // Web price check (Claude + web search): official Canadian page and competitor prices, per product.
   WEB_PRICE_MANUFACTURERS: ['Wolf Steel Ltd.'],   // Striven Manufacturer names to check (Wolf Steel = Napoleon); only products published on the online store
   WEB_PRICE_ONLY_AVAILABLE: false,   // true = only products that can be bought now (in stock or sold when out of stock)
-  WEB_PRICE_PER_RUN: 25,             // products per daily batch, most expensive first
+  WEB_PRICE_PER_RUN: 100,            // products per batch, most expensive first; the next batch is sent as soon as one is collected
   WEB_PRICE_RECHECK_DAYS: 30,        // re-check a product after this many days
   WEB_PRICE_UNDERCUT_PCT: 2,         // flag when a competitor is this % or more below our Shopify price
   WEB_PRICE_MODEL: 'claude-opus-5-5',
   WEB_PRICE_EFFORT: 'medium',
-  WEB_PRICE_MAX_SEARCHES: 5,         // web searches per product (US$10 per 1,000 searches)
+  WEB_PRICE_MAX_SEARCHES: 8,         // web searches per product (US$10 per 1,000 searches)
+  WEB_PRICE_MAX_FETCHES: 6,          // pages Claude may open per product
+  // Plain web search/fetch. (The *_20260209 versions filter results with code first; that step failed on most products.)
+  WEB_PRICE_SEARCH_TOOL: 'web_search_20250305', WEB_PRICE_FETCH_TOOL: 'web_fetch_20250910',
   WEB_PRICE_EXCLUDE_DOMAINS: ['classicfireplace.ca'],  // our own sites are not competitors            // "find:" sites: most listing pages read per source (page=0,1,2… until no new products)
   MAX_PRICE_PUSHES_PER_RUN: 50,
 

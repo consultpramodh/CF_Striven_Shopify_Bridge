@@ -330,7 +330,7 @@ test('Web price check skips products not published on the online store (and, if 
   const r = ctx.webPriceCheck();
   assert.deepEqual([r.submitted, r.inStore], [1, 1]);
   assert.match(claude.batches[0].requests[0].params.messages[0].content, /SKU: LOG-1/);
-  props.WEB_PRICE_BATCH = ''; props.WEB_PRICE_LAST_SUBMIT = '0'; delete props.WEB_PRICE_BATCH;
+  delete props.WEB_PRICE_BATCH;
   shop.variants[0].product.onlineStoreUrl = 'https://shop.test/p'; shop.variants[0].availableForSale = false;
   ctx.CONFIG.WEB_PRICE_ONLY_AVAILABLE = true;
   delete book['Web Prices'];
@@ -349,7 +349,7 @@ test('Web price check: one daily batch of Napoleon products (most expensive firs
   assert.deepEqual(reqs.map(r => r.custom_id), ['p0', 'p1']);
   assert.match(reqs[0].params.messages[0].content, /Model \/ part number: NZ-100/);
   assert.match(reqs[0].params.messages[0].content, /Our product page \(not a competitor\): https:\/\/shop\.test\/products\/fp-100/);
-  assert.deepEqual(reqs[0].params.tools.map(t => t.type), ['web_search_20260209', 'web_fetch_20260209']);
+  assert.deepEqual(reqs[0].params.tools.map(t => t.type), ['web_search_20250305', 'web_fetch_20250910']);
   assert.deepEqual(reqs[0].params.tools[0].blocked_domains, ['classicfireplace.ca']);
   assert.equal(reqs[0].params.model, 'claude-opus-5-5');
   assert.equal(ctx.webPriceCheck().waiting, true, 'batch not finished yet');
@@ -358,16 +358,19 @@ test('Web price check: one daily batch of Napoleon products (most expensive firs
   claude.answers = { p0: { type: 'succeeded', message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] } }, p1: { type: 'errored', error: { type: 'overloaded_error' } } };
   mails = [];
   const got = ctx.webPriceCheck();
-  assert.deepEqual({ ...got }, { collected: 2, found: 1, flagged: 1 });
+  assert.deepEqual([got.collected, got.found, got.flagged], [2, 1, 1]);
+  assert.equal(got.next.submitted, 1, 'next batch sent straight away: the product that failed');
   const [fp, logs] = rows('Web Prices');
   assert.deepEqual([fp.SKU, fp['Official Price'], fp['Lowest Competitor'], fp['Lowest Competitor Price'], fp['Other Competitors']], ['FP-100', 2249, 'Barbecues Galore (sale)', 2099, 'Other 2299.00']);
   assert.equal(fp.Flag, 'Shopify 2199.00 vs official 2249.00; Striven 2199.00 vs official 2249.00; Barbecues Galore 2099.00 is below our 2199.00');
   assert.match(logs.Flag, /Not checked: errored/);
   assert.match(mails[0].body, /FP-100 .*Barbecues Galore 2099.00 is below our 2199.00/);
-  assert.equal(ctx.webPriceCheck().waiting, true, 'next batch only after ~a day');
-  props.WEB_PRICE_LAST_SUBMIT = '0';
-  ctx.webPriceCheck();
   assert.deepEqual(claude.batches[1].requests.map(r => r.params.messages[0].content.match(/SKU: (\S+)/)[1]), ['LOG-1'], 'checked products wait 30 days; failed ones retry');
+  // An answer with no prices at all is retried too.
+  claude.answers = { p0: { type: 'succeeded', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '{"official":{"price":null,"url":null,"note":"search failed"},"competitors":[],"confidence":"low","notes":"x"}' }] } } };
+  const again = ctx.webPriceCheck();
+  assert.equal(rows('Web Prices').find(r => r.SKU === 'LOG-1').Flag, 'No price found yet — will retry');
+  assert.equal(again.next.submitted, 1, 'empty answer sent again');
 });
 
 /* ================= Feature 2: order sync ================= */

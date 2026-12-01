@@ -19,7 +19,7 @@
  *   (…/oakville-x4-gdix4n-1 ↔ GDIX4N-1). Links are kept in "Manufacturer Links" and re-collected weekly.
  *
  * NOTIFY: web price check (reports only):
- *   webPriceCheck() (hourly): once a day sends the next WEB_PRICE_PER_RUN products of WEB_PRICE_MANUFACTURERS
+ *   webPriceCheck() (hourly): collects the finished batch and sends the next WEB_PRICE_PER_RUN products of WEB_PRICE_MANUFACTURERS
  *   (most expensive first, each re-checked every WEB_PRICE_RECHECK_DAYS) to Claude as one Message Batch.
  *   Claude searches the web for the official Canadian price and Canadian competitors' prices. Later runs collect
  *   the results into "Web Prices" and email products whose Shopify price differs from the official price
@@ -307,17 +307,19 @@ const WEB_PRICE_HEADERS = ['SKU', 'Product', 'Model', 'Shopify Price', 'Striven 
 function webPriceCheck() {
   const p = PropertiesService.getScriptProperties();
   const pending = p.getProperty('WEB_PRICE_BATCH');
-  if (pending) return collectWebPrices_(JSON.parse(pending));
-  const last = Number(p.getProperty('WEB_PRICE_LAST_SUBMIT') || 0);
-  if (Date.now() - last < 20 * 3600000) return { waiting: true };
+  if (pending) {
+    const got = collectWebPrices_(JSON.parse(pending));
+    if (got.waiting) return got;
+    got.next = submitWebPrices_();   // keep going until every product has a price, then only re-checks
+    return got;
+  }
   return submitWebPrices_();
 }
 
 /** Menu: send the next products now (if no batch is waiting). */
 function webPriceCheckNow() {
   const p = PropertiesService.getScriptProperties();
-  if (p.getProperty('WEB_PRICE_BATCH')) return collectWebPrices_(JSON.parse(p.getProperty('WEB_PRICE_BATCH')));
-  return submitWebPrices_();
+  return webPriceCheck();
 }
 
 function submitWebPrices_() {
@@ -326,7 +328,8 @@ function submitWebPrices_() {
   const items = strivenItemsBySku_();
   const done = {};
   readSheet_(SHEETS.WEB_PRICES).rows.forEach(function (r) {
-    if (r['Checked At'] && Date.now() - new Date(r['Checked At']).getTime() < CONFIG.WEB_PRICE_RECHECK_DAYS * 86400000) done[sku_(r['SKU'])] = true;
+    const priced = String(r['Official Price']).trim() !== '' || String(r['Lowest Competitor Price']).trim() !== '';
+    if (priced && r['Checked At'] && Date.now() - new Date(r['Checked At']).getTime() < CONFIG.WEB_PRICE_RECHECK_DAYS * 86400000) done[sku_(r['SKU'])] = true;
   });
   const picked = [], seen = {};
   let inStore = 0;
@@ -356,12 +359,13 @@ function webPriceRequest_(b) {
     model: CONFIG.WEB_PRICE_MODEL, max_tokens: 16000,
     output_config: { effort: CONFIG.WEB_PRICE_EFFORT },
     tools: [
-      { type: 'web_search_20260209', name: 'web_search', max_uses: CONFIG.WEB_PRICE_MAX_SEARCHES, blocked_domains: CONFIG.WEB_PRICE_EXCLUDE_DOMAINS,
+      { type: CONFIG.WEB_PRICE_SEARCH_TOOL, name: 'web_search', max_uses: CONFIG.WEB_PRICE_MAX_SEARCHES, blocked_domains: CONFIG.WEB_PRICE_EXCLUDE_DOMAINS,
         user_location: { type: 'approximate', country: 'CA', region: 'Ontario', timezone: 'America/Toronto' } },
-      { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 4, blocked_domains: CONFIG.WEB_PRICE_EXCLUDE_DOMAINS }
+      { type: CONFIG.WEB_PRICE_FETCH_TOOL, name: 'web_fetch', max_uses: CONFIG.WEB_PRICE_MAX_FETCHES, blocked_domains: CONFIG.WEB_PRICE_EXCLUDE_DOMAINS }
     ],
     system: 'You check retail prices for a Canadian fireplace and BBQ dealer. Find prices in Canadian dollars for the exact model given ' +
-      '(same model code, same fuel type and size; not a different version, bundle or accessory). Use the manufacturer\'s official Canadian website for the ' +
+      '(same model code, same fuel type and size; not a different version, bundle or accessory). Search for the model code first, then open the most ' +
+      'relevant pages with web_fetch to read the price. Use the manufacturer\'s official Canadian website for the ' +
       'official price (its MSRP or listed price) and Canadian retailers for competitor prices. Note when a price is a temporary sale. ' +
       'Prices must be read from pages you found, never estimated. If a price is not shown, use null. ' +
       'Finish with only one JSON object, no other text: {"official":{"price":number|null,"url":string|null,"note":string},' +
@@ -388,7 +392,7 @@ function collectWebPrices_(pending) {
     const row = { 'SKU': b.sku, 'Product': b.title, 'Model': b.model, 'Shopify Price': b.price, 'Striven Target': b.target === null ? '' : b.target, 'Checked At': new Date() };
     const ans = res.type === 'succeeded' ? webPriceAnswer_(res.message) : null;
     if (!ans) {
-      row['Flag'] = 'Not checked: ' + (res.type === 'succeeded' ? 'no price answer' + (res.message && res.message.stop_reason !== 'end_turn' ? ' (' + res.message.stop_reason + ')' : '') : (res.type || 'no result'));
+      row['Flag'] = 'Not checked: ' + (res.type === 'succeeded' ? 'no price answer' + (res.message && res.message.stop_reason !== 'end_turn' ? ' (' + res.message.stop_reason + ')' : '') : (res.type || 'no result') + (res.error ? ' ' + JSON.stringify(res.error).slice(0, 200) : ''));
       row['Checked At'] = '';   // try again next time
     } else {
       const off = ans.official || {}, comps = (ans.competitors || []).filter(function (c) { return money_(c.price) > 0; })
@@ -408,6 +412,7 @@ function collectWebPrices_(pending) {
         flags.push(comps[0].seller + ' ' + money_(comps[0].price).toFixed(2) + ' is below our ' + b.price.toFixed(2));
       row['Flag'] = flags.join('; ');
       if (o !== null || comps.length) found++;
+      else { row['Flag'] = 'No price found yet — will retry'; row['Checked At'] = ''; }
       if (flags.length) alerts.push(b.sku + ' ' + b.title + ': ' + row['Flag'] + (row['Official URL'] ? ' — ' + row['Official URL'] : ''));
     }
     bySku[sku_(b.sku)] = row;
