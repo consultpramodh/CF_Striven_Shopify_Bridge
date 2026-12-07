@@ -582,6 +582,7 @@ test('Several Striven items for one SKU: picked by item number, name or closest 
   live(); setCell('Orders', 0, 'Status', 'NEW'); ctx.CONFIG.STRIVEN_WEB_URL = 'https://acme.striven.com'; mails = [];
   ctx.syncOrders();
   assert.deepEqual(striven.salesOrders[0].lineItems.slice(0, 4).map(l => l.item.id), [602, 502, 502, 501]);
+  assert.match(rows('Orders')[0].Message, /^Matched by name — please check: "D2" = Striven "D2" \(#602\).*SO id \d+, type/);
   assert.match(mails[0].htmlBody, /Matched by item name \(SKU DUP matches 2 Striven items; picked by item name\) — please check: “D2” = “D2” #602 <a href="https:\/\/acme\.striven\.com\/Inventory\/ItemInfo\.aspx\?ItemID=602"/);
   ctx.CONFIG.STRIVEN_WEB_URL = '';
 });

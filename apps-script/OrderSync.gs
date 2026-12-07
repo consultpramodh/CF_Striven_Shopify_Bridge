@@ -195,7 +195,7 @@ function processOrder_(t, r, data) {
   updateRow_(t, r, { 'Status': 'DONE', 'Striven SO': soNumber, 'Message': 'SO id ' + soId + ' created; checking contact and addresses…', 'Updated': new Date() });
   // Striven may ignore contact/bill-to/ship-to on create: read back, update if needed, and report what stuck.
   const parties = applyOrderParties_(soId, { contact: contact.id, billToLocation: locs.billToId, shipToLocation: locs.shipToId });
-  updateRow_(t, r, { 'Message': 'SO id ' + soId + ', type "' + ex.type.name + '", contact ' + (contact.id || '-') + ', bill-to ' + (locs.billToId || '-') + ', ship-to ' + (locs.shipToId || '-') +
+  updateRow_(t, r, { 'Message': nameMatchNote_(lines) + 'SO id ' + soId + ', type "' + ex.type.name + '", contact ' + (contact.id || '-') + ', bill-to ' + (locs.billToId || '-') + ', ship-to ' + (locs.shipToId || '-') +
     ', ' + lines.length + ' line(s), pre-tax ' + subtotal.toFixed(2) + (parties.missing.length ? '. NOT KEPT BY STRIVEN: ' + parties.missing.join(', ') : '. Contact and addresses confirmed.'), 'Updated': new Date() });
   if (CONFIG.TAG_SHOPIFY_ORDERS) {
     try { shopify_('mutation($id: ID!, $t: [String!]!) { tagsAdd(id: $id, tags: $t) { userErrors { message } } }', { id: o.id, t: ['striven-so-' + soNumber] }); }
