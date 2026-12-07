@@ -562,11 +562,28 @@ test('Several matching Striven items are listed with their Striven links, clicka
   assert.match(mail.subject, /^\[Shopify-Striven\] 1 Shopify order\(s\) need attention$/);
   assert.match(mail.htmlBody, /Classic Fireplace &amp; BBQ Store.*1 order needs attention/);
   assert.match(mail.htmlBody, />NEEDS ATTENTION</);
-  assert.match(mail.htmlBody, /Matches 2 Striven items/);
+  assert.match(mail.htmlBody, /Matches 2 Striven items, and the Shopify name doesn&#39;t clearly fit|Matches 2 Striven items, and the Shopify name doesn't clearly fit/);
   assert.match(mail.htmlBody, /<strong>DUP<\/strong> D1 <span[^>]*>#601<\/span>.*href="https:\/\/acme\.striven\.com\/Inventory\/ItemInfo\.aspx\?ItemID=601"[^>]*>Open in Striven</);
   assert.match(mail.htmlBody, /To fix:/);
   fs.writeFileSync(path.join(require('os').tmpdir(), 'ssb-attention-preview.html'), mail.htmlBody);
   ctx.CONFIG.NOTIFY_EMAILS = '';
+});
+
+test('Several Striven items for one SKU: picked by item number, name or closest name, and flagged', () => {
+  const line = (sku, name, vendor) => ({ sku, name, vendor: vendor || '', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '10' } } });
+  live(); order({ lineItems: { nodes: [line('DUP', 'D2'), line('FP-100/LOG-1', 'Starter kit - LOG-1'), line('FP-100/LOG-1', 'Napoleon Logs', 'Napoleon'), line('FP-100/LOG-1', 'Big gas fireplace insert')] } });
+  ctx.CONFIG.ORDER_MODE = 'TEST'; ctx.syncOrders();
+  const msg = rows('Orders')[0].Message;
+  assert.equal(rows('Orders')[0].Status, 'TESTED', msg);
+  assert.match(msg, /"D2" = Striven "D2" \(#602\) \(SKU DUP matches 2 Striven items; picked by item name\)/);
+  assert.match(msg, /"Starter kit - LOG-1" = Striven "Logs" \(#502\) \(SKU FP-100\/LOG-1 matches 2 Striven items; picked by item number in the Shopify name\)/);
+  assert.match(msg, /"Napoleon Logs" = Striven "Logs" \(#502\) \(SKU FP-100\/LOG-1 matches 2 Striven items; picked by item name\)/);
+  assert.match(msg, /"Big gas fireplace insert" = Striven "Fireplace" \(#501\) \(SKU FP-100\/LOG-1 matches 2 Striven items; picked by closest item name\/description\)/);
+  live(); setCell('Orders', 0, 'Status', 'NEW'); ctx.CONFIG.STRIVEN_WEB_URL = 'https://acme.striven.com'; mails = [];
+  ctx.syncOrders();
+  assert.deepEqual(striven.salesOrders[0].lineItems.slice(0, 4).map(l => l.item.id), [602, 502, 502, 501]);
+  assert.match(mails[0].htmlBody, /Matched by item name \(SKU DUP matches 2 Striven items; picked by item name\) — please check: “D2” = “D2” #602 <a href="https:\/\/acme\.striven\.com\/Inventory\/ItemInfo\.aspx\?ItemID=602"/);
+  ctx.CONFIG.STRIVEN_WEB_URL = '';
 });
 
 test('Shipping uses the Striven item Id (even with a blank Item Number) and names it in TEST mode', () => {

@@ -209,7 +209,8 @@ function strivenItems_() {
       price: money_(pick_(r, ['Price', 'ItemPrice', 'Item Price'])), map: money_(pick_(r, ['MAPPricing', 'MAP Pricing', 'MAPPrice', 'MAP Price'])),
       manufacturer: String(pick_(r, ['Manufacturer', 'ManufacturerName', 'Manufacturer Name'])).trim(),
       sku: String(pick_(r, ['ItemsSKU', 'ItemSKU', 'Item SKU', 'SKU'])).trim(), upc: String(pick_(r, ['ItemsUPC', 'ItemUPC', 'Item UPC', 'UPC'])).trim(),
-      mpn: String(pick_(r, ['ManufacturePart', 'ManufacturerPart', 'Manufacturer Part', 'MPN'])).trim()
+      mpn: String(pick_(r, ['ManufacturePart', 'ManufacturerPart', 'Manufacturer Part', 'MPN'])).trim(),
+      description: String(pick_(r, ['ItemDescription', 'Item Description', 'Description', 'SalesDescription', 'Sales Description'])).trim()
     };
   });
 }

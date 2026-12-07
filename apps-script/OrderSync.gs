@@ -97,9 +97,14 @@ function processOrder_(t, r, data) {
   const lines = [], missing = [], unmatched = [];
   o.lineItems.nodes.forEach(function (l) {
     if (!l.currentQuantity) return;
-    let ids = itemsBySku_(l.sku, data), byName = false;
+    let ids = itemsBySku_(l.sku, data), byName = false, why = '';
     // No SKU (or SKU not in Striven): match the Striven Item Name instead, and flag it so it can be checked.
-    if (!ids.length) { ids = itemsByName_(l, data); byName = ids.length === 1; }
+    if (!ids.length) { ids = itemsByName_(l, data); byName = ids.length === 1; why = l.sku ? 'SKU ' + l.sku + ' not in Striven' : 'no SKU'; }
+    // Several Striven items for this SKU (or name): pick the one whose item number, name or description fits the Shopify line.
+    if (ids.length > 1) {
+      const pick = pickByName_(l, ids, data);
+      if (pick) { why = (byName ? 'name' : 'SKU ' + l.sku) + ' matches ' + ids.length + ' Striven items; picked by ' + pick.how; ids = [pick.id]; byName = true; }
+    }
     if (ids.length !== 1) {
       unmatched.push({ sku: l.sku || '', name: l.name || '', qty: l.currentQuantity, items: ids.map(function (id) { const it = data.itemsById[id] || {};
         return { id: id, number: String(it.number || '').trim(), name: String(it.name || '').trim(), link: itemLink_(id) }; }) });
@@ -107,7 +112,7 @@ function processOrder_(t, r, data) {
     }
     const it = data.itemsById[ids[0]] || {};
     lines.push({ itemId: ids[0], category: it.category || '', description: String(it.name || l.name).trim(), qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable,
-      matchedByName: byName, shopifyName: l.name });
+      matchedByName: byName, matchWhy: why, shopifyName: l.name });
   });
   const shipping = money_(o.totalShippingPriceSet.shopMoney.amount);
   let shippingNote = '';
@@ -211,7 +216,7 @@ function processOrder_(t, r, data) {
     pretax: subtotal, total: money_(r['Total']), contactId: contact.id,
     billTo: fmtAddress_(bill), shipTo: isPickup_(o) ? 'Pickup' : fmtAddress_(ship),
     partiesMissing: parties.missing, track: track, strivenTotal: parties.orderTotal,
-    nameMatches: lines.filter(function (l) { return l.matchedByName; }).map(function (l) { return { shopify: l.shopifyName, striven: l.description, id: l.itemId }; })
+    nameMatches: lines.filter(function (l) { return l.matchedByName; }).map(function (l) { return { shopify: l.shopifyName, striven: l.description, id: l.itemId, why: l.matchWhy || 'no SKU' }; })
   };
   updateRow_(t, r, { 'Created in Striven': createdList_(summary).join(' | '), 'Details': JSON.stringify(track) });
   return summary;
@@ -397,8 +402,10 @@ function ordersHtml_(created, problems) {
       '</div>' +
       '<div style="margin-top:12px;font-size:13px;color:' + (ok ? C.ok : C.warn) + ';">' + (ok ? '✓ Contact, bill-to and ship-to confirmed on the sales order' : '! Striven did not keep ' + esc_(c.partiesMissing.join(', ')) + ' — use “Re-apply contact & addresses”') + '</div>' +
       taxLine(c) +
-      (c.nameMatches && c.nameMatches.length ? '<div style="margin-top:6px;font-size:13px;color:' + C.warn + ';">! Matched by item name (no SKU) — please check: ' +
-        esc_(c.nameMatches.map(function (n) { return '“' + n.shopify + '” = “' + n.striven + '” #' + n.id; }).join('; ')) + '</div>' : '') +
+      (c.nameMatches || []).map(function (n) {
+        return '<div style="margin-top:6px;font-size:13px;color:' + C.warn + ';">! Matched by item name (' + esc_(n.why || 'no SKU') + ') — please check: ' +
+          esc_('“' + n.shopify + '” = “' + n.striven + '” #' + n.id) + (itemLink_(n.id) ? ' <a href="' + esc_(itemLink_(n.id)) + '" style="color:' + C.red + ';">Open in Striven</a>' : '') + '</div>';
+      }).join('') +
     '</td></tr>';
   };
   /**
@@ -419,7 +426,7 @@ function ordersHtml_(created, problems) {
           '<div style="font-size:14px;color:' + C.text + ';line-height:20px;margin-top:1px;">' + (u.qty && u.qty !== 1 ? esc_(u.qty) + ' × ' : '') + esc_(u.name || u.sku) +
           (u.sku ? ' <span style="color:' + C.muted + ';font-size:12px;">SKU ' + esc_(u.sku) + '</span>' : ' <span style="color:' + C.muted + ';font-size:12px;">no SKU</span>') + '</div>';
         const verdict = u.items.length
-          ? '<div style="margin-top:8px;font-size:13px;color:' + C.warn + ';">! Matches ' + u.items.length + ' Striven items — the order needs exactly one:</div>' +
+          ? '<div style="margin-top:8px;font-size:13px;color:' + C.warn + ';">! Matches ' + u.items.length + ' Striven items, and the Shopify name doesn\'t clearly fit one of them by item number, name or description:</div>' +
             '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:4px;">' + u.items.map(function (it) {
               return '<tr><td style="padding:8px 0;border-bottom:1px solid ' + C.hair + ';font-size:14px;color:' + C.text + ';">' +
                 (it.number ? '<strong>' + esc_(it.number) + '</strong> ' : '') + esc_(it.name || 'Item') + ' <span style="color:' + C.muted + ';font-size:12px;">#' + esc_(it.id) + '</span></td>' +
@@ -578,7 +585,7 @@ function reapplyContactAndAddresses() {
 /** "Matched by name: <Shopify name> = <Striven name> (#id). " for lines matched without a SKU. */
 function nameMatchNote_(lines) {
   const m = lines.filter(function (l) { return l.matchedByName; });
-  return m.length ? 'Matched by name — please check: ' + m.map(function (l) { return '"' + l.shopifyName + '" = Striven "' + l.description + '" (#' + l.itemId + ')'; }).join('; ') + '. ' : '';
+  return m.length ? 'Matched by name — please check: ' + m.map(function (l) { return '"' + l.shopifyName + '" = Striven "' + l.description + '" (#' + l.itemId + ')' + (l.matchWhy && l.matchWhy !== 'no SKU' ? ' (' + l.matchWhy + ')' : ''); }).join('; ') + '. ' : '';
 }
 
 /**
@@ -611,6 +618,33 @@ function itemsByName_(l, data) {
     if (ids.length) return ids;
   }
   return [];
+}
+
+/**
+ * Of several Striven items, the one that fits the Shopify line (product name, variant and title), or null:
+ *   1. exactly one item's Item Number appears as a code in the Shopify name ("… Linear Fireplace - CF60");
+ *   2. exactly one item's name (or description) equals the Shopify name, ignoring case, ™/®, brand and a trailing "(CODE)";
+ *   3. the item whose name + description share the most words with the Shopify name, when clearly ahead of the others.
+ */
+function pickByName_(l, ids, data) {
+  const vendor = nameKey_(l.vendor);
+  const shopText = ' ' + [l.name, l.title].map(nameKey_).join(' ') + ' ';
+  const words = function (t) { return nameKey_(t).split(' ').filter(function (w) { return w.length > 1 && (!vendor || vendor.split(' ').indexOf(w) === -1); }); };
+  const shopWords = words([l.name, l.title].join(' '));
+  const items = ids.map(function (id) { return data.itemsById[id] || { id: id }; });
+  const one = function (hits, how) { return hits.length === 1 ? { id: hits[0].id, how: how } : null; };
+  const byCode = one(items.filter(function (it) { const c = nameKey_(it.number); return c && shopText.indexOf(' ' + c + ' ') !== -1; }), 'item number in the Shopify name');
+  if (byCode) return byCode;
+  const keys = [l.name, l.title].map(nameKey_).concat([l.name, l.title].map(function (n) { const k = nameKey_(n); return vendor && k.indexOf(vendor + ' ') === 0 ? k.slice(vendor.length + 1) : ''; })).filter(Boolean);
+  const byName = one(items.filter(function (it) { return keys.indexOf(nameKey_(it.name)) !== -1; }), 'item name') ||
+    one(items.filter(function (it) { return it.description && keys.indexOf(nameKey_(it.description)) !== -1; }), 'item description');
+  if (byName) return byName;
+  const scored = items.map(function (it) {
+    const w = words([it.name, it.description].join(' ')).filter(function (x, i, a) { return a.indexOf(x) === i; });
+    const shared = w.filter(function (x) { return shopWords.indexOf(x) !== -1; }).length;
+    return { id: it.id, score: w.length ? shared / w.length : 0 };
+  }).sort(function (a, b) { return b.score - a.score; });
+  return scored[0].score >= 0.5 && scored[0].score - scored[1].score >= 0.25 ? { id: scored[0].id, how: 'closest item name/description' } : null;
 }
 
 /**
