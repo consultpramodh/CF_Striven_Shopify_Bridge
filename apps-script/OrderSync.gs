@@ -95,7 +95,7 @@ function processOrder_(t, r, data) {
   const lines = [], missing = [];
   o.lineItems.nodes.forEach(function (l) {
     if (!l.currentQuantity) return;
-    let ids = data.itemsBySku[sku_(l.sku)] || [], byName = false;
+    let ids = itemsBySku_(l.sku, data), byName = false;
     // No SKU (or SKU not in Striven): match the Striven Item Name instead, and flag it so it can be checked.
     if (!ids.length) { ids = itemsByName_(l, data); byName = ids.length === 1; }
     if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items)' : ' (not in Striven by SKU or name)')); return; }
@@ -522,6 +522,20 @@ function reapplyContactAndAddresses() {
 function nameMatchNote_(lines) {
   const m = lines.filter(function (l) { return l.matchedByName; });
   return m.length ? 'Matched by name — please check: ' + m.map(function (l) { return '"' + l.shopifyName + '" = Striven "' + l.description + '" (#' + l.itemId + ')'; }).join('; ') + '. ' : '';
+}
+
+/**
+ * Striven items for a Shopify SKU. A SKU holding alternatives, such as "F60/CF60", is tried whole first,
+ * then each part on its own; the parts must all point to the same item (or only one part be in Striven).
+ */
+function itemsBySku_(sku, data) {
+  const whole = data.itemsBySku[sku_(sku)] || [];
+  if (whole.length) return whole;
+  const parts = String(sku || '').split(/\s*[\/|,]\s*/).map(sku_).filter(Boolean);
+  if (parts.length < 2) return [];
+  const ids = [];
+  parts.forEach(function (p) { (data.itemsBySku[p] || []).forEach(function (id) { if (ids.indexOf(id) < 0) ids.push(id); }); });
+  return ids;
 }
 
 /** Normalised item name for matching: case, ™/®, punctuation and a trailing "(CODE)" ignored. */

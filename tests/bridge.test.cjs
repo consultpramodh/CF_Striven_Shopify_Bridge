@@ -540,6 +540,17 @@ test('Unknown or ambiguous SKUs stop the order before anything is created', () =
   assert.equal(striven.customersCreated.length + striven.salesOrders.length, 0);
 });
 
+test('A SKU with alternatives ("A/B") matches each part on its own', () => {
+  const line = (sku) => ({ sku, name: 'Z', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '50' } } });
+  live(); order({ lineItems: { nodes: [line('F60/LOG-1'), line('LOG-1 / log-1')] } });
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[0].Status, 'DONE', rows('Orders')[0].Message);
+  assert.deepEqual(striven.salesOrders[0].lineItems.map(l => l.item.id), [502, 502]);
+  reset(); live(); order({ lineItems: { nodes: [line('FP-100/LOG-1'), line('F60/CF60')] } });
+  ctx.syncOrders();
+  assert.match(rows('Orders')[0].Message, /FP-100\/LOG-1 \(matches 2 Striven items\), F60\/CF60 \(not in Striven by SKU or name\)/);
+});
+
 test('Shipping uses the Striven item Id (even with a blank Item Number) and names it in TEST mode', () => {
   order({ totalShippingPriceSet: { shopMoney: { amount: '75' } } });
   ctx.syncOrders();
