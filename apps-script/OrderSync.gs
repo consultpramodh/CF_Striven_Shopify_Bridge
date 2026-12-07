@@ -98,7 +98,7 @@ function processOrder_(t, r, data) {
     let ids = itemsBySku_(l.sku, data), byName = false;
     // No SKU (or SKU not in Striven): match the Striven Item Name instead, and flag it so it can be checked.
     if (!ids.length) { ids = itemsByName_(l, data); byName = ids.length === 1; }
-    if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items)' : ' (not in Striven by SKU or name)')); return; }
+    if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items: ' + ids.map(function (id) { return itemRef_(id, data); }).join('; ') + ')' : ' (not in Striven by SKU or name)')); return; }
     const it = data.itemsById[ids[0]] || {};
     lines.push({ itemId: ids[0], category: it.category || '', description: String(it.name || l.name).trim(), qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable,
       matchedByName: byName, shopifyName: l.name });
@@ -281,6 +281,13 @@ function strivenLink_(pathTemplate, id) {
 function soLink_(c) { return strivenLink_(CONFIG.STRIVEN_SO_PATH || '/next/crm#/sales-orders/{id}', c.soId); }
 function customerLink_(c) { return strivenLink_(CONFIG.STRIVEN_CUSTOMER_PATH || '/next/crm#/customers/{id}', c.customerId); }
 
+/** 'F60 "Napoleon Fireplace" (#123) https://…' for a Striven item: number, name, Id and its page link when STRIVEN_WEB_URL is set. */
+function itemRef_(id, data) {
+  const it = data.itemsById[id] || {};
+  const link = strivenLink_(CONFIG.STRIVEN_ITEM_PATH || '/Inventory/ItemInfo.aspx?ItemID={id}', id);
+  return [String(it.number || '').trim(), it.name ? '"' + String(it.name).trim() + '"' : '', '(#' + id + ')', link].filter(Boolean).join(' ');
+}
+
 /** "691 Maclean Drive #210, Timmins, ON P4N 7W6" from a Shopify address. */
 function fmtAddress_(a) {
   if (!a || !a.address1) return '';
@@ -385,7 +392,7 @@ function ordersHtml_(created, problems) {
   const attention = problems.length
     ? '<tr><td style="padding:4px 28px 16px;"><div style="background:#fff5f5;border-left:4px solid ' + C.red + ';padding:10px 13px;">' +
       '<div style="font-size:13px;font-weight:700;color:' + C.red + ';margin-bottom:4px;">Needs attention</div>' +
-      problems.map(function (p) { return '<div style="font-size:13px;color:' + C.text + ';padding:2px 0;line-height:19px;">• ' + esc_(p) + '</div>'; }).join('') + '</div></td></tr>' : '';
+      problems.map(function (p) { return '<div style="font-size:13px;color:' + C.text + ';padding:2px 0;line-height:19px;">• ' + esc_(p).replace(/https?:\/\/[^\s;)]+/g, function (u) { return '<a href="' + u + '" style="color:' + C.red + ';">' + u + '</a>'; }) + '</div>'; }).join('') + '</div></td></tr>' : '';
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getUrl();
   return '<!doctype html><html lang="en"><body style="margin:0;padding:0;background:' + C.page + ';font-family:Arial,Helvetica,sans-serif;color:' + C.text + ';">' +
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center" style="padding:24px 12px;">' +

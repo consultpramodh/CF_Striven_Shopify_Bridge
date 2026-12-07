@@ -30,6 +30,7 @@ const CONFIG = {
   STRIVEN_WEB_URL: '',               // e.g. https://yourcompany.striven.com — adds Striven links to emails
   STRIVEN_SO_PATH: '/next/crm#/sales-orders/{id}',   // page paths under STRIVEN_WEB_URL
   STRIVEN_CUSTOMER_PATH: '/next/crm#/customers/{id}',
+  STRIVEN_ITEM_PATH: '/Inventory/ItemInfo.aspx?ItemID={id}',   // item page; open one item in Striven and copy its address here with {id} for the Item Id
 
   // Where the Striven data already lives (read only). Blank ID = this spreadsheet.
   // Defaults: the tabs kept up to date in the "Shopify/Striven SYNC" sheet.

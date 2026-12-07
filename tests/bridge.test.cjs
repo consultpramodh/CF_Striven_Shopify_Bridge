@@ -536,7 +536,7 @@ test('Several matching customers → needs attention; typed ID resolves it', () 
 test('Unknown or ambiguous SKUs stop the order before anything is created', () => {
   live(); order({ email: 'brand-new@example.com', lineItems: { nodes: [{ sku: 'NOPE', name: 'X', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '1' } } }, { sku: 'DUP', name: 'D', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '1' } } }] } });
   ctx.syncOrders();
-  assert.match(rows('Orders')[0].Message, /NOPE \(not in Striven by SKU or name\), DUP \(matches 2 Striven items\)/);
+  assert.match(rows('Orders')[0].Message, /NOPE \(not in Striven by SKU or name\), DUP \(matches 2 Striven items: DUP "D1" \(#601\); DUP "D2" \(#602\)\)/);
   assert.equal(striven.customersCreated.length + striven.salesOrders.length, 0);
 });
 
@@ -548,7 +548,17 @@ test('A SKU with alternatives ("A/B") matches each part on its own', () => {
   assert.deepEqual(striven.salesOrders[0].lineItems.map(l => l.item.id), [502, 502]);
   reset(); live(); order({ lineItems: { nodes: [line('FP-100/LOG-1'), line('F60/CF60')] } });
   ctx.syncOrders();
-  assert.match(rows('Orders')[0].Message, /FP-100\/LOG-1 \(matches 2 Striven items\), F60\/CF60 \(not in Striven by SKU or name\)/);
+  assert.match(rows('Orders')[0].Message, /FP-100\/LOG-1 \(matches 2 Striven items: FP-100 "Fireplace" \(#501\); LOG-1 "Logs" \(#502\)\), F60\/CF60 \(not in Striven by SKU or name\)/);
+});
+
+test('Several matching Striven items are listed with their Striven links, clickable in the email', () => {
+  ctx.CONFIG.STRIVEN_WEB_URL = 'https://acme.striven.com'; ctx.CONFIG.NOTIFY_EMAILS = 'ops@example.com';
+  order({ lineItems: { nodes: [{ sku: 'DUP', name: 'D', currentQuantity: 1, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '1' } } }] } });
+  ctx.syncOrders();
+  ctx.CONFIG.STRIVEN_WEB_URL = '';
+  assert.match(rows('Orders')[0].Message, /DUP "D1" \(#601\) https:\/\/acme\.striven\.com\/Inventory\/ItemInfo\.aspx\?ItemID=601; DUP "D2" \(#602\) https:\/\/acme\.striven\.com\/Inventory\/ItemInfo\.aspx\?ItemID=602\)/);
+  assert.match(mails[mails.length - 1].body, /ItemID=602/);
+  ctx.CONFIG.NOTIFY_EMAILS = '';
 });
 
 test('Shipping uses the Striven item Id (even with a blank Item Number) and names it in TEST mode', () => {
