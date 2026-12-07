@@ -45,10 +45,12 @@ function syncOrders() {
     todo.forEach(function (r) {
       try { const summary = processOrder_(t, r, data); if (summary && summary.soNumber) created.push(summary); }
       catch (e) { updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': e.message.slice(0, 500), 'Updated': new Date() }); }
-      if (r['Status'] === 'NEEDS ATTENTION') problems.push(r['Shopify Order'] + ': ' + r['Message']);
+      if (r['Status'] === 'NEEDS ATTENTION') {
+        problems.push({ order: r['Shopify Order'], customer: r['Customer'], email: r['Email'], total: money_(r['Total']), message: String(r['Message'] || ''), unmatched: r._unmatched || [] });
+        log_(r['Shopify Order'] + ': ' + r['Message']);
+      }
     });
-    if (created.length) emailCreatedOrders_(created, problems);
-    else if (problems.length) notify_(problems.length + ' Shopify order(s) need attention', problems);
+    if (created.length || problems.length) emailCreatedOrders_(created, problems);
   } finally {
     lock.releaseLock();
   }
@@ -92,13 +94,17 @@ function processOrder_(t, r, data) {
   if (!o || o.cancelledAt) return updateRow_(t, r, { 'Status': 'SKIPPED', 'Message': 'Cancelled in Shopify.', 'Updated': new Date() });
 
   // Lines → Striven items by SKU.
-  const lines = [], missing = [];
+  const lines = [], missing = [], unmatched = [];
   o.lineItems.nodes.forEach(function (l) {
     if (!l.currentQuantity) return;
     let ids = itemsBySku_(l.sku, data), byName = false;
     // No SKU (or SKU not in Striven): match the Striven Item Name instead, and flag it so it can be checked.
     if (!ids.length) { ids = itemsByName_(l, data); byName = ids.length === 1; }
-    if (ids.length !== 1) { missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items: ' + ids.map(function (id) { return itemRef_(id, data); }).join('; ') + ')' : ' (not in Striven by SKU or name)')); return; }
+    if (ids.length !== 1) {
+      unmatched.push({ sku: l.sku || '', name: l.name || '', qty: l.currentQuantity, items: ids.map(function (id) { const it = data.itemsById[id] || {};
+        return { id: id, number: String(it.number || '').trim(), name: String(it.name || '').trim(), link: itemLink_(id) }; }) });
+      missing.push((l.sku || l.name) + (ids.length ? ' (matches ' + ids.length + ' Striven items: ' + ids.map(function (id) { return itemRef_(id, data); }).join('; ') + ')' : ' (not in Striven by SKU or name)')); return;
+    }
     const it = data.itemsById[ids[0]] || {};
     lines.push({ itemId: ids[0], category: it.category || '', description: String(it.name || l.name).trim(), qty: l.currentQuantity, price: money_(l.discountedUnitPriceAfterAllDiscountsSet.shopMoney.amount), taxable: l.taxable,
       matchedByName: byName, shopifyName: l.name });
@@ -114,6 +120,7 @@ function processOrder_(t, r, data) {
       shippingNote = ', incl. shipping ' + shipping.toFixed(2) + ' on "' + String(ship.name).trim() + '" (item ' + ship.id + ', for ' + typeName + ')';
     }
   }
+  r._unmatched = unmatched;
   if (missing.length) return updateRow_(t, r, { 'Status': 'NEEDS ATTENTION', 'Message': 'Unmatched: ' + missing.join(', '), 'Updated': new Date() });
 
   // Customer: a typed-in Striven Customer ID wins; otherwise match.
@@ -256,11 +263,15 @@ function createdList_(c) {
 /** One email per sync run: every sales order created, then anything that needs attention. */
 function emailCreatedOrders_(created, problems, subjectPrefix) {
   if (!CONFIG.NOTIFY_EMAILS) { log_('Order summary not emailed (CONFIG.NOTIFY_EMAILS is blank).'); return; }
-  const subject = '[Shopify-Striven] ' + (subjectPrefix || '') + created.length + ' Shopify order(s) created in Striven' + (problems.length ? ', ' + problems.length + ' need attention' : '');
-  const text = created.map(orderText_).join('\n\n') + (problems.length ? '\n\nNeeds attention:\n' + problems.map(function (p) { return '  ' + p; }).join('\n') : '');
+  const subject = '[Shopify-Striven] ' + (subjectPrefix || '') + (created.length ? created.length + ' Shopify order(s) created in Striven' + (problems.length ? ', ' : '') : '') +
+    (problems.length ? problems.length + ' ' + (created.length ? '' : 'Shopify order(s) ') + 'need attention' : '');
+  const text = created.map(orderText_).join('\n\n') + (problems.length ? (created.length ? '\n\n' : '') + 'Needs attention:\n' + problems.map(function (p) { return '  ' + problemText_(p); }).join('\n') : '');
   MailApp.sendEmail({ to: CONFIG.NOTIFY_EMAILS, subject: subject, body: text, htmlBody: ordersHtml_(created, problems), name: 'Classic Fireplace & BBQ Store' });
   log_(subject);
 }
+
+/** A problem as one line of text: "Shopify #1344: <message>" (also accepts a plain string). */
+function problemText_(p) { return typeof p === 'string' ? p : p.order + ': ' + p.message; }
 
 function orderText_(c) {
   return ['Shopify ' + c.shopifyOrder + ' → Striven SO ' + c.soNumber + (soLink_(c) ? ' (' + soLink_(c) + ')' : '') + ' — ' + ((c.track || {}).customer === 'new' ? 'NEW customer' : 'EXISTING customer'),
@@ -282,9 +293,10 @@ function soLink_(c) { return strivenLink_(CONFIG.STRIVEN_SO_PATH || '/next/crm#/
 function customerLink_(c) { return strivenLink_(CONFIG.STRIVEN_CUSTOMER_PATH || '/next/crm#/customers/{id}', c.customerId); }
 
 /** 'F60 "Napoleon Fireplace" (#123) https://…' for a Striven item: number, name, Id and its page link when STRIVEN_WEB_URL is set. */
+function itemLink_(id) { return strivenLink_(CONFIG.STRIVEN_ITEM_PATH || '/Inventory/ItemInfo.aspx?ItemID={id}', id); }
 function itemRef_(id, data) {
   const it = data.itemsById[id] || {};
-  const link = strivenLink_(CONFIG.STRIVEN_ITEM_PATH || '/Inventory/ItemInfo.aspx?ItemID={id}', id);
+  const link = itemLink_(id);
   return [String(it.number || '').trim(), it.name ? '"' + String(it.name).trim() + '"' : '', '(#' + id + ')', link].filter(Boolean).join(' ');
 }
 
@@ -389,20 +401,58 @@ function ordersHtml_(created, problems) {
         esc_(c.nameMatches.map(function (n) { return '“' + n.shopify + '” = “' + n.striven + '” #' + n.id; }).join('; ')) + '</div>' : '') +
     '</td></tr>';
   };
-  const attention = problems.length
-    ? '<tr><td style="padding:4px 28px 16px;"><div style="background:#fff5f5;border-left:4px solid ' + C.red + ';padding:10px 13px;">' +
-      '<div style="font-size:13px;font-weight:700;color:' + C.red + ';margin-bottom:4px;">Needs attention</div>' +
-      problems.map(function (p) { return '<div style="font-size:13px;color:' + C.text + ';padding:2px 0;line-height:19px;">• ' + esc_(p).replace(/https?:\/\/[^\s;)]+/g, function (u) { return '<a href="' + u + '" style="color:' + C.red + ';">' + u + '</a>'; }) + '</div>'; }).join('') + '</div></td></tr>' : '';
+  /**
+   * One card per order that needs attention, in the same style as the created-order cards: the order, its customer,
+   * and for each unmatched line the Striven items it could be, each with an "Open in Striven" button; then what to do.
+   */
+  const problemCard = function (p, i) {
+    if (typeof p === 'string') p = { order: '', message: p, unmatched: [] };
+    const head = '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr>' +
+      '<td style="font-size:20px;font-weight:700;color:' + C.text + ';">' + (p.order ? 'Online Order ' + esc_(p.order) : 'Order sync') + '</td>' +
+      '<td align="right"><span style="display:inline-block;background:#fff5f5;color:' + C.red + ';font-size:10px;font-weight:700;letter-spacing:.6px;padding:3px 7px;border-radius:3px;white-space:nowrap;">NEEDS ATTENTION</span></td></tr></table>' +
+      (p.customer || p.email || (p.total !== null && p.total !== undefined) ? '<div style="margin-top:4px;font-size:13px;color:' + C.muted + ';">' +
+        esc_([p.customer, p.email, p.total !== null && p.total !== undefined ? cad_(p.total) + ' paid' : ''].filter(Boolean).join(' · ')) + '</div>' : '');
+    let body;
+    if (p.unmatched && p.unmatched.length) {
+      body = p.unmatched.map(function (u) {
+        const title = '<div style="font-size:11px;color:' + C.muted + ';text-transform:uppercase;letter-spacing:.5px;">Shopify line</div>' +
+          '<div style="font-size:14px;color:' + C.text + ';line-height:20px;margin-top:1px;">' + (u.qty && u.qty !== 1 ? esc_(u.qty) + ' × ' : '') + esc_(u.name || u.sku) +
+          (u.sku ? ' <span style="color:' + C.muted + ';font-size:12px;">SKU ' + esc_(u.sku) + '</span>' : ' <span style="color:' + C.muted + ';font-size:12px;">no SKU</span>') + '</div>';
+        const verdict = u.items.length
+          ? '<div style="margin-top:8px;font-size:13px;color:' + C.warn + ';">! Matches ' + u.items.length + ' Striven items — the order needs exactly one:</div>' +
+            '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:4px;">' + u.items.map(function (it) {
+              return '<tr><td style="padding:8px 0;border-bottom:1px solid ' + C.hair + ';font-size:14px;color:' + C.text + ';">' +
+                (it.number ? '<strong>' + esc_(it.number) + '</strong> ' : '') + esc_(it.name || 'Item') + ' <span style="color:' + C.muted + ';font-size:12px;">#' + esc_(it.id) + '</span></td>' +
+                '<td align="right" style="padding:8px 0;border-bottom:1px solid ' + C.hair + ';white-space:nowrap;">' +
+                (it.link ? '<a href="' + esc_(it.link) + '" style="display:inline-block;padding:6px 12px;font-size:12px;font-weight:700;text-decoration:none;border-radius:4px;background:#ffffff;color:' + C.red + ';border:1px solid ' + C.red + ';">Open in Striven</a>' : '') +
+                '</td></tr>';
+            }).join('') + '</table>'
+          : '<div style="margin-top:8px;font-size:13px;color:' + C.warn + ';">! Not in Striven — no item has this SKU as its Item Number, and no item has this name.</div>';
+        return '<div style="margin-top:16px;padding:12px 14px;background:' + C.page + ';">' + title + verdict + '</div>';
+      }).join('');
+      const several = p.unmatched.some(function (u) { return u.items.length > 1; }), none = p.unmatched.some(function (u) { return !u.items.length; });
+      body += '<div style="margin-top:12px;font-size:13px;color:' + C.text + ';line-height:20px;"><strong>To fix:</strong> ' +
+        (several ? 'set the Shopify SKU to the exact Item Number of the right item (or deactivate the duplicate in Striven). ' : '') +
+        (none ? 'add the item in Striven, or correct the Shopify SKU to its Item Number. ' : '') +
+        'Then set the order\'s Status to NEW in the Orders sheet.</div>';
+    } else {
+      body = '<div style="margin-top:14px;padding:12px 14px;background:#fff5f5;border-left:4px solid ' + C.red + ';font-size:14px;color:' + C.text + ';line-height:20px;">' +
+        esc_(p.message).replace(/https?:\/\/[^\s;)&]+/g, function (u) { return '<a href="' + u + '" style="color:' + C.red + ';">' + u + '</a>'; }) + '</div>';
+    }
+    return '<tr><td style="padding:' + (i ? '8px' : '4px') + ' 28px 0;">' + (i ? '<div style="border-top:6px solid ' + C.page + ';margin:0 -28px 20px;"></div>' : '') + head + body + '</td></tr>';
+  };
+  const attention = problems.map(problemCard).join('');
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getUrl();
   return '<!doctype html><html lang="en"><body style="margin:0;padding:0;background:' + C.page + ';font-family:Arial,Helvetica,sans-serif;color:' + C.text + ';">' +
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0"><tr><td align="center" style="padding:24px 12px;">' +
     '<table role="presentation" width="640" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:640px;background:#ffffff;">' +
     '<tr><td style="background:' + C.dark + ';border-top:3px solid ' + C.red + ';padding:14px 28px;">' +
       '<span style="font-size:15px;font-weight:700;color:#ffffff;">Classic Fireplace &amp; BBQ Store</span>' +
-      '<span style="font-size:13px;color:#aaaaaa;">&nbsp;&nbsp;·&nbsp;&nbsp;' + (created.length === 1 ? 'New online order in Striven' : created.length + ' new online orders in Striven') + '</span>' +
+      '<span style="font-size:13px;color:#aaaaaa;">&nbsp;&nbsp;·&nbsp;&nbsp;' + [created.length ? (created.length === 1 ? 'New online order in Striven' : created.length + ' new online orders in Striven') : '',
+        problems.length ? problems.length + ' order' + (problems.length === 1 ? '' : 's') + ' need' + (problems.length === 1 ? 's' : '') + ' attention' : ''].filter(Boolean).join(' · ') + '</span>' +
     '</td></tr>' +
     '<tr><td style="height:20px;line-height:20px;">&nbsp;</td></tr>' +
-    attention + created.map(card).join('') +
+    attention + created.map(function (c, i) { return card(c, problems.length ? i + 1 : i); }).join('') +
     '<tr><td style="padding:28px 28px 24px;font-size:12px;color:' + C.muted + ';">Automated notification · <a href="' + esc_(sheet) + '" style="color:' + C.muted + ';">Orders sheet</a></td></tr>' +
     '</table></td></tr></table></body></html>';
 }

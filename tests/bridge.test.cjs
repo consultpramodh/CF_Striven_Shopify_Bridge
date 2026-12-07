@@ -557,7 +557,15 @@ test('Several matching Striven items are listed with their Striven links, clicka
   ctx.syncOrders();
   ctx.CONFIG.STRIVEN_WEB_URL = '';
   assert.match(rows('Orders')[0].Message, /DUP "D1" \(#601\) https:\/\/acme\.striven\.com\/Inventory\/ItemInfo\.aspx\?ItemID=601; DUP "D2" \(#602\) https:\/\/acme\.striven\.com\/Inventory\/ItemInfo\.aspx\?ItemID=602\)/);
-  assert.match(mails[mails.length - 1].body, /ItemID=602/);
+  const mail = mails[mails.length - 1];
+  assert.match(mail.body, /ItemID=602/);
+  assert.match(mail.subject, /^\[Shopify-Striven\] 1 Shopify order\(s\) need attention$/);
+  assert.match(mail.htmlBody, /Classic Fireplace &amp; BBQ Store.*1 order needs attention/);
+  assert.match(mail.htmlBody, />NEEDS ATTENTION</);
+  assert.match(mail.htmlBody, /Matches 2 Striven items/);
+  assert.match(mail.htmlBody, /<strong>DUP<\/strong> D1 <span[^>]*>#601<\/span>.*href="https:\/\/acme\.striven\.com\/Inventory\/ItemInfo\.aspx\?ItemID=601"[^>]*>Open in Striven</);
+  assert.match(mail.htmlBody, /To fix:/);
+  fs.writeFileSync(path.join(require('os').tmpdir(), 'ssb-attention-preview.html'), mail.htmlBody);
   ctx.CONFIG.NOTIFY_EMAILS = '';
 });
 
@@ -861,7 +869,8 @@ test('Each sync run emails one formatted summary (HTML + text) of the orders it 
   assert.match(mail.htmlBody, /google\.com\/maps\/search/);
   assert.match(mail.htmlBody, /href="mailto:ann@example\.com" style="color:#222222;text-decoration:none;"/);
   assert.match(mail.htmlBody, /\$2,000\.00/);
-  assert.match(mail.htmlBody, /Needs attention/);
+  assert.match(mail.htmlBody, />NEEDS ATTENTION</);
+  assert.match(mail.htmlBody, /New online order in Striven · 1 order needs attention/);
   assert.match(mail.htmlBody, /border-top:3px solid #b42b2f/, 'Classic Fireplace header');
   assert.equal(mail.name, 'Classic Fireplace & BBQ Store');
   assert.ok(mail.htmlBody.includes('NO&lt;PE&gt;') && !mail.htmlBody.includes('NO<PE>'), 'order data is HTML-escaped');
