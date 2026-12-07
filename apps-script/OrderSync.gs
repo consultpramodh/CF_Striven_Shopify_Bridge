@@ -524,11 +524,12 @@ function savedTrack_(r, ids, pickup) {
 
 /** Full Shopify order as used for Striven (customer, addresses, shipping, tax, lines). */
 function fetchShopifyOrder_(orderId) {
-  return shopify_('query($id: ID!) { order(id: $id) { id name createdAt email phone note cancelledAt ' +
+  const o = shopify_('query($id: ID!) { order(id: $id) { id name createdAt email phone note cancelledAt ' +
     'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } shippingLines(first: 5) { nodes { title } } ' +
     'lineItems(first: 100) { nodes { sku name title vendor currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: orderId }).order;
+  return o ? tidyOrder_(o) : o;
 }
 
 /**
@@ -770,7 +771,7 @@ function createCustomer_(o, data, orphanContactId) {
   const cf = newCustomerCustomFields_();
   if (cf.length) body.CustomFields = cf;
   if (!orphanContactId && email_(o.email)) body.Email = email_(o.email);
-  if (phone) { body.CountryDialCode = 1; body.Phone = formatPhone_(phone); }
+  if (phone) { body.CountryDialCode = 1; body.Phone = phoneText_(o.phone || (o.customer && o.customer.phone) || ship.phone || bill.phone); }
   if (bill.address1) {
     body.PrimaryLocation = location_(bill, customerName_(o));
     body.BillToLocation = location_(bill, customerName_(o));
@@ -907,7 +908,7 @@ function findPhoneType_(customer, name) {
 function phoneEntry_(raw) {
   const d = phone_(raw), tpl = templateCustomer_();
   if (!d || !tpl.phoneTypeId) return null;
-  return { phoneType: { id: tpl.phoneTypeId }, number: '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6), isPreferred: true, active: true };
+  return { phoneType: { id: tpl.phoneTypeId }, number: phoneText_(raw), isPreferred: true, active: true };
 }
 
 /** Striven address from a Shopify address. */
@@ -1273,7 +1274,72 @@ function customerName_(o) {
   return a.company || [o.customer && o.customer.firstName, o.customer && o.customer.lastName].filter(Boolean).join(' ') || a.name || o.email || o.name;
 }
 function email_(v) { const s = String(v || '').trim().toLowerCase(); return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s) ? s : ''; }
-function phone_(v) { const d = String(v || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; }
+function phone_(v) { const d = phoneSplit_(v).main.replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; }
+
+/** Number and extension: "+1 905-555-1234 x3" → { main: "+1 905-555-1234", ext: "3" }. */
+function phoneSplit_(v) {
+  const s = String(v || '').trim(), m = s.match(/^(.*?\d)\s*(?:,|;|#|x|ext\.?|extension)\s*(\d{1,6})$/i);
+  return m && m[1].replace(/\D/g, '').length >= 10 ? { main: m[1], ext: m[2] } : { main: s, ext: '' };
+}
+
+/** Phone as staff write it in Striven: "(905) 555-1234", plus " ext. 3" when there is one; other numbers as typed. */
+function phoneText_(v) {
+  const d = phone_(v), ext = phoneSplit_(v).ext;
+  return d ? formatPhone_(d) + (ext ? ' ext. ' + ext : '') : String(v || '').trim();
+}
+
+/*
+ * Formats only — the words are kept exactly as the customer typed them (no abbreviating, no words added).
+ * A word typed ALL IN CAPITALS or all in lower case gets normal capitals; a word with mixed capitals
+ * ("McQuade", "DeSouza", "iPhone") is left as typed. Postal code "A1A 1A1", email lower case, spaces tidied.
+ */
+const KEEP_UPPER_ = ['N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW', 'PO', 'RR', 'II', 'III', 'IV', 'BC', 'ON', 'QC', 'AB', 'MB', 'SK', 'NS', 'NB', 'NL', 'PE', 'YT', 'NT', 'NU'];
+const KEEP_LOWER_ = ['on', 'the', 'of', 'de', 'du', 'des', 'la', 'le', 'les', 'by', 'in', 'and', 'sur', 'aux'];
+
+function tidyCase_(v, kind) {
+  const text = String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim();
+  return text.split(' ').map(function (w, i) {
+    if (!/[a-z]/i.test(w)) return w;
+    const letters = w.replace(/[^a-z]/gi, '');
+    if (letters !== letters.toUpperCase() && letters !== letters.toLowerCase()) return w;          // mixed capitals: as typed
+    if (/\d/.test(w)) return /^\d+(st|nd|rd|th)$/i.test(w) ? w.toLowerCase() : w.toUpperCase();  // 1st, 2B, 57D
+    if (kind !== 'name' && i > 0 && KEEP_UPPER_.indexOf(w.toUpperCase().replace(/\.$/, '')) !== -1) return w.toUpperCase(); // directions, PO, RR
+    if (kind === 'name' && letters.length <= 2 && letters === letters.toUpperCase()) return w;       // initials: J, JP
+    return w.toLowerCase().split('-').map(function (part, j) {
+      if (kind === 'place' && (i > 0 || j > 0) && KEEP_LOWER_.indexOf(part) !== -1) return part;    // Niagara-on-the-Lake
+      return part.replace(/^([^a-z]*)([a-z])/, function (m0, pre, c) { return pre + c.toUpperCase(); })
+        .replace(/^(\W*[a-z])'([a-z])/i, function (m0, a, b) { return a + "'" + b.toUpperCase(); })     // O'Neill, D'Souza
+        .replace(/^(\W*mc)([a-z])/i, function (m0, a, b) { return kind === 'name' ? a + b.toUpperCase() : m0; }); // McDonald
+    }).join('-');
+  }).join(' ');
+}
+
+function tidyAddress_(a) {
+  if (!a) return a;
+  const out = Object.assign({}, a);
+  out.name = tidyCase_(a.name, 'name');
+  out.company = String(a.company || '').replace(/\s+/g, ' ').trim();   // company names kept as typed
+  out.address1 = tidyCase_(a.address1, 'street');
+  out.address2 = tidyCase_(a.address2, 'street');
+  out.city = tidyCase_(a.city, 'place');
+  out.provinceCode = String(a.provinceCode || '').trim().toUpperCase();
+  out.zip = postal_(a.zip);
+  out.phone = a.phone ? phoneText_(a.phone) : a.phone;
+  return out;
+}
+
+/** The Shopify order with names, addresses, phone and email in the standard formats. */
+function tidyOrder_(o) {
+  o.email = email_(o.email) || String(o.email || '').trim();
+  if (o.customer) {
+    o.customer.firstName = tidyCase_(o.customer.firstName, 'name');
+    o.customer.lastName = tidyCase_(o.customer.lastName, 'name');
+  }
+  if (o.phone) o.phone = phoneText_(o.phone);
+  o.billingAddress = tidyAddress_(o.billingAddress);
+  o.shippingAddress = tidyAddress_(o.shippingAddress);
+  return o;
+}
 /** "311 BROOKWOOD BLVD, WHITBY, ON L1R1S6" (+ optional zip column) → address key. */
 function fullAddress_(full, zip) {
   const text = String(full || '');

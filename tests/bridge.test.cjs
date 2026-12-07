@@ -587,6 +587,32 @@ test('Several Striven items for one SKU: picked by item number, name or closest 
   ctx.CONFIG.STRIVEN_WEB_URL = '';
 });
 
+test('Names, addresses, phone and email are put in the standard formats; the words are kept', () => {
+  const t = ctx.tidyCase_;
+  assert.equal(t('RANDY J KIBSEY', 'name'), 'Randy J Kibsey');
+  assert.equal(t('  robin   GOODMAN ', 'name'), 'Robin Goodman');
+  assert.equal(t("o'neill mcquade-smith", 'name'), "O'Neill McQuade-Smith");
+  assert.equal(t('DeSouza JP', 'name'), 'DeSouza JP', 'mixed capitals and initials kept');
+  assert.equal(t('6411 OSPREY BOULEVARD', 'street'), '6411 Osprey Boulevard', 'no abbreviating');
+  assert.equal(t('18 clark ave w', 'street'), '18 Clark Ave W');
+  assert.equal(t('57d woodbine ave, unit #201', 'street'), '57D Woodbine Ave, Unit #201');
+  assert.equal(t('210', 'street'), '210', 'nothing added');
+  assert.equal(t('120 king\'s 2nd st nw', 'street'), "120 King's 2nd St NW");
+  assert.equal(t('NIAGARA-ON-THE-LAKE', 'place'), 'Niagara-on-the-Lake');
+  assert.equal(t('MISSISSAUGA', 'place'), 'Mississauga');
+  assert.equal(ctx.phoneText_('+1 905-555-1234 x3'), '(905) 555-1234 ext. 3');
+  assert.equal(ctx.phoneText_('9055551234'), '(905) 555-1234');
+  assert.equal(ctx.phone_('+1 905-555-1234 ext. 3'), '9055551234');
+  live(); order({ email: ' New.Person@Example.COM ', phone: '+19055550000', customer: { firstName: 'RANDY J', lastName: 'KIBSEY', phone: '' },
+    billingAddress: { name: 'RANDY KIBSEY', company: 'ACME heating LTD', address1: '6411 OSPREY BOULEVARD', address2: 'unit 210', city: 'MISSISSAUGA', provinceCode: 'on', zip: 'l5n6e5', countryCodeV2: 'CA', phone: '' } });
+  const o = shop.orders[Object.keys(shop.orders).pop()]; o.shippingAddress = Object.assign({}, o.billingAddress);
+  ctx.syncOrders();
+  const c = striven.customersCreated[0]; assert.ok(c, rows('Orders')[0].Message);
+  assert.deepEqual([c.FirstName, c.LastName, c.CustomerName, c.Email, c.Phone], ['Randy J', 'Kibsey', 'ACME heating LTD', 'new.person@example.com', '(905) 555-0000']);
+  assert.deepEqual([c.BillToLocation.Address1, c.BillToLocation.Address2, c.BillToLocation.City, c.BillToLocation.State, c.BillToLocation.PostalCode],
+    ['6411 Osprey Boulevard', 'Unit 210', 'Mississauga', 'ON', 'L5N 6E5']);
+});
+
 test('Shipping uses the Striven item Id (even with a blank Item Number) and names it in TEST mode', () => {
   order({ totalShippingPriceSet: { shopMoney: { amount: '75' } } });
   ctx.syncOrders();
