@@ -613,6 +613,23 @@ test('Names, addresses, phone and email are put in the standard formats; the wor
     ['6411 Osprey Boulevard', 'Unit 210', 'Mississauga', 'ON', 'L5N 6E5']);
 });
 
+test('No SKU, longer Shopify name: the most specific Striven item of the same brand whose name words are all in it', () => {
+  const it = (n, id, name, mfr) => ctx.loadStrivenLookups_ && { id, number: n, name, manufacturer: mfr, category: 'BBQ - Propane' };
+  const data = { itemsById: {}, itemsByName: {} };
+  [it('GAPOBCA1624', 42350, 'Arc XL (OFF-BLACK) (GAPOBCA1624)', 'GOZNEY INC - US'), it('GAPOBUS1425', 42351, 'Arc (OFF-BLACK) (GAPOBUS1425)', 'GOZNEY INC - US'),
+   it('AA1790', 42384, 'Gozney Arc XL Cover (AA1790)', 'GOZNEY INC - US'), it('BAC519', 26681, 'ARC CONTROLLER (BAC519)', 'TRAEGER'),
+   it('X1', 1, 'Arc XL Off Black', 'Other Brand')].forEach(x => { data.itemsById[x.id] = x; });
+  const line = { sku: '', name: 'Gozney Arc XL Pizza Oven - Off Black', title: 'Gozney Arc XL Pizza Oven', vendor: 'Gozney' };
+  assert.deepEqual(ctx.itemsByName_(line, data), [42350]);
+  assert.deepEqual(ctx.itemsByName_(Object.assign({}, line, { vendor: '' }), data), [], 'no brand: no loose match');
+  assert.deepEqual(ctx.itemsByName_(Object.assign({}, line, { name: 'Gozney Arc Pizza Oven - Off Black', title: 'Gozney Arc' }), data), [42351]);
+  data.itemsById[2] = { id: 2, number: 'D1', name: 'Dome XL (D1)', manufacturer: 'GOZNEY INC - US' };
+  assert.deepEqual(ctx.itemsByName_({ sku: '', name: 'Gozney Dome XL Pizza Oven - Natural Gas / Black', title: 'Gozney Dome XL', vendor: 'Gozney' }, data), [], 'too little of the name covered');
+  data.itemsById[3] = { id: 3, number: '112668', name: 'Dome XL (112668)', manufacturer: 'Northwinds Marketing' }; data.itemsByName['dome xl'] = [3];
+  assert.deepEqual(ctx.itemsByName_({ sku: '', name: 'Gozney Dome XL - Natural Gas / Black', title: 'Gozney Dome XL', vendor: 'Gozney' }, data), [], 'bare title not used when there is a variant');
+  assert.deepEqual(ctx.itemsByName_({ sku: '', name: 'Gozney Dome XL', title: 'Gozney Dome XL', vendor: 'Gozney' }, data), [3], 'no variant: title still used');
+});
+
 test('Shipping uses the Striven item Id (even with a blank Item Number) and names it in TEST mode', () => {
   order({ totalShippingPriceSet: { shopMoney: { amount: '75' } } });
   ctx.syncOrders();

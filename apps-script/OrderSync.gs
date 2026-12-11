@@ -609,16 +609,43 @@ function nameKey_(v) {
     .replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-/** Striven items whose name matches the Shopify line: full name, then without the brand prefix, then the product title. */
+/** Striven items whose name matches the Shopify line: full name (and product title when there is no variant), then without the brand prefix, then all name words within it. */
 function itemsByName_(l, data) {
   const vendor = nameKey_(l.vendor);
-  const tries = [l.name, l.title];
-  [l.name, l.title].forEach(function (n) { const k = nameKey_(n); if (vendor && k.indexOf(vendor + ' ') === 0) tries.push(k.slice(vendor.length + 1)); });
+  // The bare product title leaves out the variant (fuel, colour, size), so it is only used when the line has no variant.
+  const names = !l.name || !l.title || nameKey_(l.name) === nameKey_(l.title) ? [l.name, l.title] : [l.name];
+  const tries = names.slice();
+  names.forEach(function (n) { const k = nameKey_(n); if (vendor && k.indexOf(vendor + ' ') === 0) tries.push(k.slice(vendor.length + 1)); });
   for (let i = 0; i < tries.length; i++) {
     const ids = data.itemsByName[nameKey_(tries[i])] || [];
     if (ids.length) return ids;
   }
-  return [];
+  return itemsWithinName_(l, data);
+}
+
+/**
+ * Striven items whose every name word is in the Shopify name, from the same brand, most specific first:
+ * "Gozney Arc XL Pizza Oven - Off Black" → "Arc XL (OFF-BLACK)" (4 words) over "Arc (OFF-BLACK)" (3 words).
+ * Returns the single most specific item, or all items tied for most specific (then the line stops for a decision);
+ * nothing when the best Striven name covers less than 60% of the Shopify name's words.
+ */
+function itemsWithinName_(l, data) {
+  const vendor = nameKey_(l.vendor).split(' ')[0];
+  if (!vendor) return [];   // without a brand on the Shopify line, too loose to be safe
+  const have = {};
+  [l.name, l.title, l.vendor].forEach(function (n) { nameKey_(n).split(' ').forEach(function (w) { if (w) have[w] = true; }); });
+  let best = [], bestLen = 1;   // at least 2 words besides the brand
+  Object.keys(data.itemsById).forEach(function (id) {
+    const it = data.itemsById[id];
+    if (nameKey_(it.manufacturer).split(' ')[0] !== vendor) return;
+    const words = nameKey_(it.name).split(' ').filter(function (w, i, a) { return w && w !== vendor && a.indexOf(w) === i; });
+    if (words.length < bestLen || !words.every(function (w) { return have[w]; })) return;
+    if (words.length > bestLen) { best = []; bestLen = words.length; }
+    best.push(it.id);
+  });
+  // The Striven name must cover most of the Shopify name (60% of its words), so "Dome XL" is not taken for "Dome XL … Natural Gas / Black".
+  const shopWords = nameKey_(l.name || l.title).split(' ').filter(function (w, i, a) { return w && w !== vendor && a.indexOf(w) === i; });
+  return shopWords.length && bestLen / shopWords.length >= 0.6 ? best : [];
 }
 
 /**
