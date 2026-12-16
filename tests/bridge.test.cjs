@@ -41,7 +41,7 @@ function reset() {
       ['', 'C-88', 'Maple Home', 1, 'Home', '', '12 Maple Street, Richmond Hill, ON L4C 1A1', 'Richmond Hill', '']])
   };
   props = { SHOPIFY_STORE_DOMAIN: 'cf.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_x', STRIVEN_CLIENT_ID: 'id', STRIVEN_CLIENT_SECRET: 'sec' };
-  shop = { variants: [], orders: {}, priceUpdates: [], tags: [] };
+  shop = { variants: [], orders: {}, priceUpdates: [], tags: [], discounts: [], collections: {} };
   striven = { customersCreated: [], salesOrders: [], next: 30001, failSO: false, reportPages: null,
     seedExisting: true, soRecords: {}, soUpdates: [], soIgnoresPartiesOnCreate: false,
     contactRecords: {}, locations: {}, contactsCreated: [], locationsCreated: [], customerUpdates: [], contactUpdates: [], associations: [], customerRecords: {}, failLocation: false };
@@ -86,9 +86,14 @@ function claudeApi(method, url, body, headers) {
   return res(404, { error: { type: 'not_found_error' } });
 }
 function shopifyApi({ query, variables: v }) {
+  if (query.includes('discountNodes(')) {
+    if (shop.discountError) return { errors: [{ message: shop.discountError }] };
+    return { data: { discountNodes: { nodes: shop.discounts, pageInfo: { hasNextPage: false } } } };
+  }
+  if (query.includes('collection(id:')) return { data: { collection: { products: { nodes: (shop.collections[v.id] || []).map(id => ({ id })), pageInfo: { hasNextPage: false } } } } };
   if (query.includes('shop { name }')) return { data: { shop: { name: 'Classic Fireplace' }, productVariants: { nodes: [] } } };
   if (query.includes('productVariants(')) return { data: { productVariants: { nodes: shop.variants, pageInfo: { hasNextPage: false } } } };
-  if (query.includes('productVariant(')) { const x = shop.variants.find(s => s.id === v.id); return { data: { productVariant: x && { id: x.id, sku: x.sku, price: x.price, compareAtPrice: x.compareAtPrice, product: { id: 'P', status: x.product.status } } } }; }
+  if (query.includes('productVariant(')) { const x = shop.variants.find(s => s.id === v.id); return { data: { productVariant: x && { id: x.id, sku: x.sku, price: x.price, compareAtPrice: x.compareAtPrice, product: { id: x.product.id || 'P', status: x.product.status } } } }; }
   if (query.includes('productVariantsBulkUpdate')) { v.v.forEach(u => { const x = shop.variants.find(s => s.id === u.id); if (u.price !== undefined) x.price = u.price; if (u.inventoryItem) x.sku = u.inventoryItem.sku; shop.priceUpdates.push(u); }); return { data: { productVariantsBulkUpdate: { userErrors: [] } } }; }
   if (query.includes('orders(')) return { data: { orders: { nodes: Object.values(shop.orders).filter(o => o.updatedAt >= v.q.match(/'(.+)'/)[1]), pageInfo: { hasNextPage: false } } } };
   if (query.includes('order(')) return { data: { order: shop.orders[v.id] || null } };
@@ -232,7 +237,7 @@ vm.createContext(ctx);
 for (const f of ['Config.gs', 'PriceSync.gs', 'OrderSync.gs', 'Menu.gs']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script', f), 'utf8').replace(/^const (CONFIG|SHEETS)\b/m, 'var $1'), ctx, { filename: f });
 
 /* ================= Feature 1: price sync ================= */
-const variant = (id, sku, price, compareAtPrice = null) => ({ id: 'gid://shopify/ProductVariant/' + id, sku, price: String(price), compareAtPrice, product: { title: 'Product ' + sku, status: 'ACTIVE', onlineStoreUrl: 'https://shop.test/products/' + sku.toLowerCase() } });
+const variant = (id, sku, price, compareAtPrice = null) => ({ id: 'gid://shopify/ProductVariant/' + id, sku, price: String(price), compareAtPrice, product: { id: 'gid://shopify/Product/' + id, title: 'Product ' + sku, status: 'ACTIVE', onlineStoreUrl: 'https://shop.test/products/' + sku.toLowerCase() } });
 
 test('Reads price from JSON-LD, meta tags, and a custom pattern', () => {
   assert.equal(ctx.extractPrice_('<script type="application/ld+json">{"@type":"Product","offers":{"price":"1,299.00"}}</script>'), 1299);
@@ -279,6 +284,45 @@ test('Push refuses changed price, changed SKU, inactive or sale variants', () =>
   assert.deepEqual(rows('Variance').map(r => r['Update Status'].split(';')[0]).sort(),
     ['Skipped: Shopify SKU changed', 'Skipped: Shopify price changed to 2050.00', 'Skipped: on sale', 'Skipped: product not active'].sort());
   assert.equal(shop.priceUpdates.length, 0);
+});
+
+test('Variance reads Shopify discounts first: discounted rows are marked and never pushed; store-wide and app discounts reported', () => {
+  const basic = (title, items, type = 'DiscountAutomaticBasic') => ({ discount: { __typename: type, title, summary: '10% off', customerGets: { items } } });
+  shop.variants = [variant(1, 'FP-100', 1999), variant(2, 'FP-100', 1900), variant(3, 'FP-100', 1800), variant(4, 'FP-100', 1700)];
+  shop.collections = { 'gid://shopify/Collection/9': ['gid://shopify/Product/3'] };
+  shop.discounts = [
+    basic('Boxing Day', { __typename: 'DiscountProducts', products: { nodes: [{ id: 'gid://shopify/Product/1' }] }, productVariants: { nodes: [] } }),
+    basic('VIP', { __typename: 'DiscountProducts', products: { nodes: [] }, productVariants: { nodes: [{ id: 'gid://shopify/ProductVariant/2' }] } }, 'DiscountCodeBasic'),
+    basic('Fireplace Month', { __typename: 'DiscountCollections', collections: { nodes: [{ id: 'gid://shopify/Collection/9' }] } }),
+    basic('Sitewide 5%', { __typename: 'AllDiscountItems', allItems: true }),
+    { discount: { __typename: 'DiscountAutomaticApp', title: 'Bundle app' } },
+    { discount: { __typename: 'DiscountAutomaticFreeShipping', title: 'Free shipping' } }];
+  assert.equal(ctx.buildVariance(), 4);
+  const byId = Object.fromEntries(rows('Variance').map(r => [r['Shopify Variant ID'].split('/').pop(), r['Shopify Discount']]));
+  assert.deepEqual(byId, { 1: 'Boxing Day', 2: 'VIP (code)', 3: 'Fireplace Month', 4: '' });
+  assert.match(mails[0].body, /3 of these are in an active Shopify discount/);
+  assert.match(mails[0].body, /Store-wide discounts running.*Sitewide 5%: 10% off/);
+  assert.match(mails[0].body, /App discounts running.*Bundle app/);
+  for (let i = 0; i < 4; i++) setCell('Variance', i, 'Update Shopify?', true);
+  assert.equal(ctx.pushApprovedPrices(), 1, 'only the undiscounted variant');
+  assert.deepEqual(shop.priceUpdates.map(u => u.id), ['gid://shopify/ProductVariant/4']);
+  assert.match(rows('Variance').find(r => r['Shopify Variant ID'].endsWith('/1'))['Update Status'], /^Skipped: in Shopify discount Boxing Day/);
+});
+
+test('If Shopify discounts cannot be read, variance says so and nothing is pushed', () => {
+  shop.variants = [variant(1, 'FP-100', 1999)];
+  shop.discountError = 'Access denied for discountNodes field. Required access: read_discounts';
+  ctx.buildVariance();
+  assert.match(rows('Variance')[0]['Shopify Discount'], /^NOT CHECKED: .*read_discounts/);
+  assert.match(mails[0].body, /Shopify discounts could NOT be checked/);
+  setCell('Variance', 0, 'Update Shopify?', true);
+  assert.equal(ctx.pushApprovedPrices(), 0);
+  assert.match(rows('Variance')[0]['Update Status'], /^Skipped: Shopify discounts could not be checked/);
+  assert.equal(shop.priceUpdates.length, 0);
+
+  reset(); shop.variants = [variant(1, 'FP-100', 2500)];
+  shop.discounts = [{ discount: { __typename: 'DiscountAutomaticBasic', title: 'Sitewide', summary: '5%', customerGets: { items: { __typename: 'AllDiscountItems', allItems: true } } } }];
+  assert.equal(ctx.buildVariance(), 0); assert.equal(mails.length, 0, 'no email when nothing is below Striven');
 });
 
 test('Manufacturer check builds pages from item data and only notifies', () => {

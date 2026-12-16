@@ -5,7 +5,9 @@
  *   buildVariance(): Striven target = MAPPricing if it is a number, else Price. Lists ACTIVE Shopify
  *   variants priced more than $0.01 BELOW the target. Never lowers prices. Skips sale items
  *   (compare-at > price), zero/negative targets and SKUs on more than one Striven item.
- *   Rows start unchecked, biggest gap first.
+ *   Rows start unchecked, biggest gap first. Active Shopify discounts are read first: a row whose
+ *   product is in an item-specific discount (products, variants or collections) shows it in
+ *   "Shopify Discount" and is never pushed. Store-wide and app discounts are reported, not applied.
  *   pushApprovedPrices(): for rows ticked in "Update Shopify?", re-reads the live variant (same SKU,
  *   ACTIVE, not on sale, price unchanged, still a raise), updates the price only, reads it back.
  *
@@ -30,7 +32,7 @@ const MFR_SITE_HEADERS = ['Manufacturer', 'Product URL', 'Price Pattern'];
 const MFR_LINK_HEADERS = ['Manufacturer', 'URL', 'Found At'];
 const MFR_PRICE_HEADERS = ['SKU', 'Manufacturer', 'URL', 'Manufacturer Price', 'Striven Target', 'Shopify Price', 'Discrepancy', 'Checked At', 'Status'];
 const VARIANCE_HEADERS = ['SKU', 'Item Name', 'Striven Price (Effective)', 'Striven Price (Base)', 'Striven MAP', 'Shopify Price',
-  'Delta (Shopify - Striven)', 'Update Shopify?', 'Target Price', 'Update Status', 'Last Attempt', 'Shopify Variant ID', 'Product'];
+  'Delta (Shopify - Striven)', 'Update Shopify?', 'Target Price', 'Update Status', 'Last Attempt', 'Shopify Variant ID', 'Product', 'Shopify Discount'];
 
 
 /* ---------------- NOTIFY: manufacturer website prices ---------------- */
@@ -215,17 +217,85 @@ function strivenTarget_(it) {
 }
 
 function buildVariance() {
+  const disc = shopifyDiscounts_();
   const items = strivenItemsBySku_();
-  const rows = varianceRows_(fetchShopifyVariants_(), items);
+  const rows = varianceRows_(fetchShopifyVariants_(), items, disc);
   writeSheet_(SHEETS.VARIANCE, VARIANCE_HEADERS, rows).getRange(2, VARIANCE_HEADERS.indexOf('Update Shopify?') + 1, Math.max(rows.length, 1), 1).insertCheckboxes();
-  notify_('Price variance: ' + rows.length + ' Shopify price(s) below Striven', rows.slice(0, 50).map(function (r) {
-    return r['SKU'] + ': Shopify ' + r['Shopify Price'].toFixed(2) + ' → ' + r['Target Price'].toFixed(2);
-  }));
+  const discounted = rows.filter(function (r) { return r['Shopify Discount'] && !disc.error; }).length;
+  notify_('Price variance: ' + rows.length + ' Shopify price(s) below Striven', (rows.length || disc.error ? discountNotes_(disc, discounted) : []).concat(rows.slice(0, 50).map(function (r) {
+    return r['SKU'] + ': Shopify ' + r['Shopify Price'].toFixed(2) + ' → ' + r['Target Price'].toFixed(2) + (r['Shopify Discount'] ? '  [discount: ' + r['Shopify Discount'] + ']' : '');
+  })));
   return rows.length;
 }
 
+/** Lines for the variance email about Shopify discounts. */
+function discountNotes_(disc, discounted) {
+  const out = [];
+  if (disc.error) out.push('! Shopify discounts could NOT be checked (' + disc.error + '). No price will be pushed until they can be.');
+  else {
+    if (discounted) out.push(discounted + ' of these are in an active Shopify discount and will not be updated (see "Shopify Discount").');
+    if (disc.storeWide.length) out.push('Store-wide discounts running (apply to every item, not used to skip rows): ' + disc.storeWide.join('; '));
+    if (disc.unknown.length) out.push('App discounts running (Shopify does not say which items): ' + disc.unknown.join('; '));
+  }
+  if (out.length) out.push('');
+  return out;
+}
+
+const DISCOUNT_ITEMS_ = 'items { __typename ... on AllDiscountItems { allItems } ... on DiscountProducts { products(first: 250) { nodes { id } } productVariants(first: 250) { nodes { id } } } ... on DiscountCollections { collections(first: 50) { nodes { id } } } }';
+
+/**
+ * Active Shopify discounts (automatic and code), as { byVariant, byProduct, storeWide, unknown, error }.
+ * byVariant / byProduct map an id to the discount titles that target it (collections expanded to their products).
+ * Never throws: a failure (e.g. the app lacks read_discounts) comes back as error, and nothing is pushed.
+ */
+function shopifyDiscounts_() {
+  const d = { byVariant: {}, byProduct: {}, storeWide: [], unknown: [], error: '' };
+  const add = function (map, id, title) { const l = map[id] = map[id] || []; if (l.indexOf(title) === -1) l.push(title); };
+  try {
+    const gets = function (t) { return '... on ' + t + ' { title summary customerGets { ' + DISCOUNT_ITEMS_ + ' } }'; };
+    const q = 'query($after: String) { discountNodes(first: 50, after: $after, query: "status:active") { nodes { discount { __typename ' +
+      ['DiscountAutomaticBasic', 'DiscountAutomaticBxgy', 'DiscountCodeBasic', 'DiscountCodeBxgy'].map(gets).join(' ') +
+      ' ... on DiscountAutomaticApp { title } ... on DiscountCodeApp { title } } } pageInfo { hasNextPage endCursor } } }';
+    const collections = {};
+    let after = null;
+    do {
+      const conn = shopify_(q, { after: after }).discountNodes;
+      conn.nodes.forEach(function (n) {
+        const x = n.discount || {}, code = /^DiscountCode/.test(x.__typename || ''), title = (x.title || 'Untitled') + (code ? ' (code)' : '');
+        if (/App$/.test(x.__typename || '')) { d.unknown.push(title); return; }
+        if (!x.customerGets) return;                        // free shipping etc.: not a price discount
+        const it = x.customerGets.items || {};
+        if (it.allItems) { d.storeWide.push(title + (x.summary ? ': ' + x.summary : '')); return; }
+        ((it.products || {}).nodes || []).forEach(function (p) { add(d.byProduct, p.id, title); });
+        ((it.productVariants || {}).nodes || []).forEach(function (v) { add(d.byVariant, v.id, title); });
+        ((it.collections || {}).nodes || []).forEach(function (c) { (collections[c.id] = collections[c.id] || []).push(title); });
+      });
+      after = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+    } while (after);
+    Object.keys(collections).forEach(function (cid) {
+      let a = null;
+      do {
+        const c = shopify_('query($id: ID!, $after: String) { collection(id: $id) { products(first: 250, after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } } }', { id: cid, after: a }).collection;
+        if (!c) break;
+        c.products.nodes.forEach(function (p) { collections[cid].forEach(function (t) { add(d.byProduct, p.id, t); }); });
+        a = c.products.pageInfo.hasNextPage ? c.products.pageInfo.endCursor : null;
+      } while (a);
+    });
+  } catch (e) {
+    d.error = String(e.message || e).slice(0, 200);
+  }
+  return d;
+}
+
+/** Titles of the item-specific discounts on a variant ('' when none). */
+function discountFor_(disc, variantId, productId) {
+  if (!disc) return '';
+  if (disc.error) return 'NOT CHECKED: ' + disc.error;
+  return (disc.byVariant[variantId] || []).concat(disc.byProduct[productId] || []).filter(function (t, i, a) { return a.indexOf(t) === i; }).join('; ');
+}
+
 /** Pure: the existing variance rules. */
-function varianceRows_(variants, items) {
+function varianceRows_(variants, items, disc) {
   const rows = [];
   variants.forEach(function (v) {
     const key = sku_(v.sku);
@@ -238,7 +308,8 @@ function varianceRows_(variants, items) {
     rows.push({
       'SKU': v.sku, 'Item Name': it.name, 'Striven Price (Effective)': target, 'Striven Price (Base)': it.price === null ? '' : it.price,
       'Striven MAP': it.map === null ? '' : it.map, 'Shopify Price': shop, 'Delta (Shopify - Striven)': Math.round((shop - target) * 100) / 100,
-      'Update Shopify?': false, 'Target Price': target, 'Update Status': '', 'Last Attempt': '', 'Shopify Variant ID': v.id, 'Product': v.title
+      'Update Shopify?': false, 'Target Price': target, 'Update Status': '', 'Last Attempt': '', 'Shopify Variant ID': v.id, 'Product': v.title,
+      'Shopify Discount': discountFor_(disc, v.id, v.productId)
     });
   });
   return rows.sort(function (a, b) { return a['Delta (Shopify - Striven)'] - b['Delta (Shopify - Striven)']; });
@@ -248,9 +319,9 @@ function fetchShopifyVariants_() {
   const out = [];
   let after = null;
   do {
-    const conn = shopify_('query($after: String) { productVariants(first: 100, after: $after) { nodes { id sku price compareAtPrice availableForSale product { title status onlineStoreUrl } } pageInfo { hasNextPage endCursor } } }', { after: after }).productVariants;
+    const conn = shopify_('query($after: String) { productVariants(first: 100, after: $after) { nodes { id sku price compareAtPrice availableForSale product { id title status onlineStoreUrl } } pageInfo { hasNextPage endCursor } } }', { after: after }).productVariants;
     conn.nodes.forEach(function (n) {
-      if (n.product.status === 'ACTIVE') out.push({ id: n.id, sku: n.sku, price: n.price, compareAtPrice: n.compareAtPrice, title: n.product.title,
+      if (n.product.status === 'ACTIVE') out.push({ id: n.id, productId: n.product.id, sku: n.sku, price: n.price, compareAtPrice: n.compareAtPrice, title: n.product.title,
         onStore: !!n.product.onlineStoreUrl, storeUrl: n.product.onlineStoreUrl || '', forSale: n.availableForSale !== false });
     });
     after = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
@@ -266,9 +337,10 @@ function pushApprovedPrices() {
   const ticked = t.rows.filter(function (r) { return r['Update Shopify?'] === true && !/^Updated/.test(r['Update Status']); })
     .slice(0, CONFIG.MAX_PRICE_PUSHES_PER_RUN);
   let updated = 0;
+  const disc = ticked.length ? shopifyDiscounts_() : null;   // re-read now: a discount may have started since the sheet was built
   ticked.forEach(function (r) {
     let result;
-    try { result = setShopifyPrice_(r['Shopify Variant ID'], r['SKU'], money_(r['Target Price']), money_(r['Shopify Price'])); }
+    try { result = setShopifyPrice_(r['Shopify Variant ID'], r['SKU'], money_(r['Target Price']), money_(r['Shopify Price']), disc); }
     catch (e) { result = 'Error: ' + e.message; }
     if (/^Updated/.test(result)) updated++;
     updateRow_(t, r, { 'Update Status': result, 'Last Attempt': new Date() });
@@ -278,7 +350,7 @@ function pushApprovedPrices() {
 }
 
 /** Re-reads the live variant and only raises an unchanged, active, non-sale price; then reads it back. */
-function setShopifyPrice_(variantId, sku, target, expectedCurrent) {
+function setShopifyPrice_(variantId, sku, target, expectedCurrent, disc) {
   if (target === null || target <= 0) return 'Skipped: no valid target price';
   const read = function () { return shopify_('query($id: ID!) { productVariant(id: $id) { id sku price compareAtPrice product { id status } } }', { id: variantId }).productVariant; };
   const live = read();
@@ -288,6 +360,9 @@ function setShopifyPrice_(variantId, sku, target, expectedCurrent) {
   const current = money_(live.price);
   if (Math.abs(current - target) < 0.005) return 'Updated (already ' + target.toFixed(2) + ')';
   if (money_(live.compareAtPrice) !== null && money_(live.compareAtPrice) > current) return 'Skipped: on sale';
+  if (disc && disc.error) return 'Skipped: Shopify discounts could not be checked (' + disc.error + ')';
+  const onDiscount = discountFor_(disc, variantId, live.product.id);
+  if (onDiscount) return 'Skipped: in Shopify discount ' + onDiscount;
   if (Math.abs(current - expectedCurrent) > 0.005) return 'Skipped: Shopify price changed to ' + current.toFixed(2) + '; rebuild variance';
   if (!(current + CONFIG.PRICE_TOLERANCE < target)) return 'Skipped: would not be a raise';
   const res = shopify_('mutation($p: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $p, variants: $v) { userErrors { message } } }',
