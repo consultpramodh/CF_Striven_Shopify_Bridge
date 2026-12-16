@@ -97,6 +97,8 @@ function processOrder_(t, r, data) {
   const lines = [], missing = [], unmatched = [];
   o.lineItems.nodes.forEach(function (l) {
     if (!l.currentQuantity) return;
+    // A SKU added to the Shopify product after the order was placed still counts (the order keeps the SKU it had then).
+    if (!String(l.sku || '').trim() && l.variant && l.variant.sku) l.sku = l.variant.sku;
     let ids = itemsBySku_(l.sku, data), byName = false, why = '';
     // No SKU (or SKU not in Striven): match the Striven Item Name instead, and flag it so it can be checked.
     if (!ids.length) { ids = itemsByName_(l, data); byName = ids.length === 1; why = l.sku ? 'SKU ' + l.sku + ' not in Striven' : 'no SKU'; }
@@ -528,7 +530,7 @@ function fetchShopifyOrder_(orderId) {
     'customer { firstName lastName phone } billingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'shippingAddress { name company address1 address2 city provinceCode zip countryCodeV2 phone } ' +
     'totalShippingPriceSet { shopMoney { amount } } currentTotalTaxSet { shopMoney { amount } } shippingLines(first: 5) { nodes { title } } ' +
-    'lineItems(first: 100) { nodes { sku name title vendor currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: orderId }).order;
+    'lineItems(first: 100) { nodes { sku variant { sku } name title vendor currentQuantity taxable discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } } } }', { id: orderId }).order;
   return o ? tidyOrder_(o) : o;
 }
 
@@ -1291,6 +1293,88 @@ function checkStrivenFieldNames() {
   if (s) out.push('Sales order: ' + shape(striven_('get', '/v1/sales-orders/' + s), 0));
   log_('Striven field names:\n' + out.join('\n\n'));
   ui.alert('Striven field names (also saved in the Log sheet)', out.join('\n\n'), ui.ButtonSet.OK);
+}
+
+
+/* ---------------- Products without a SKU: suggest the Striven Item Number, set it on approval ---------------- */
+
+const SKU_HEADERS = ['Product', 'Variant', 'Vendor', 'Shopify Price', 'Item Number', 'Striven Item', 'Striven Price', 'Found By', 'Set SKU?', 'Status', 'Updated', 'Variant ID'];
+
+/**
+ * Menu: lists active Shopify variants with a blank SKU and the Striven item each one matches by name (same rules as
+ * the order sync: exact name, then the most specific same-brand item whose name words are all in the Shopify name).
+ * Nothing changes in Shopify. Tick "Set SKU?" on the right rows (type a different Item Number first if needed),
+ * then use "Set ticked SKUs in Shopify". `vendorFilter` (optional) limits the list, e.g. 'Gozney'.
+ */
+function suggestSkus(vendorFilter) {
+  const want = typeof vendorFilter === 'string' ? vendorFilter.trim().toLowerCase() : '';
+  const all = strivenItems_(), data = { itemsById: {}, itemsByName: {} };
+  all.forEach(function (it) { if (!it.id) return; data.itemsById[it.id] = it; const k = nameKey_(it.name); if (k) (data.itemsByName[k] = data.itemsByName[k] || []).push(it.id); });
+  const rows = [];
+  let after = null;
+  do {
+    const conn = shopify_('query($after: String) { productVariants(first: 100, after: $after) { nodes { id sku title price product { title vendor status } } pageInfo { hasNextPage endCursor } } }', { after: after }).productVariants;
+    conn.nodes.forEach(function (v) {
+      if (String(v.sku || '').trim() || v.product.status !== 'ACTIVE') return;
+      if (want && String(v.product.vendor || '').toLowerCase().indexOf(want) === -1) return;
+      const variant = v.title && v.title !== 'Default Title' ? v.title : '';
+      const line = { sku: '', name: v.product.title + (variant ? ' - ' + variant : ''), title: v.product.title, vendor: v.product.vendor };
+      const ids = itemsByName_(line, data).filter(function (id) { return String(data.itemsById[id].number || '').trim(); });
+      const one = ids.length === 1 ? data.itemsById[ids[0]] : null;
+      rows.push({ 'Product': v.product.title, 'Variant': variant, 'Vendor': v.product.vendor || '', 'Shopify Price': money_(v.price),
+        'Item Number': one ? one.number : '', 'Striven Item': one ? one.name : ids.map(function (id) { return data.itemsById[id].number + ' ' + data.itemsById[id].name; }).join('; '),
+        'Striven Price': one && one.price !== null ? one.price : '', 'Found By': one ? 'name — please check' : ids.length ? ids.length + ' possible items: type the right Item Number' : 'no match: type the Item Number',
+        'Set SKU?': false, 'Status': '', 'Updated': '', 'Variant ID': v.id });
+    });
+    after = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+  } while (after);
+  rows.sort(function (a, b) { return (b['Item Number'] ? 1 : 0) - (a['Item Number'] ? 1 : 0) || String(a['Product']).localeCompare(String(b['Product'])); });
+  writeSheet_(SHEETS.SKUS, SKU_HEADERS, rows).getRange(2, SKU_HEADERS.indexOf('Set SKU?') + 1, Math.max(rows.length, 1), 1).insertCheckboxes();
+  log_('SKU suggestions: ' + rows.length + ' variant(s) without a SKU' + (want ? ' (vendor ' + want + ')' : '') + ', ' + rows.filter(function (r) { return r['Item Number']; }).length + ' with a Striven match.');
+  return rows.length;
+}
+
+/** Menu: suggestSkus for one vendor, asked for in a prompt. */
+function suggestSkusForVendor() {
+  const v = SpreadsheetApp.getUi().prompt('Vendor (as in Shopify, e.g. Gozney):').getResponseText();
+  return suggestSkus(v);
+}
+
+/**
+ * Menu: sets the Item Number as the Shopify SKU on every ticked row. Checks first that the Item Number is exactly one
+ * Striven item and that the variant still has no SKU (an existing SKU is never overwritten); reads the SKU back after.
+ */
+function pushSkus() {
+  const t = readSheet_(SHEETS.SKUS);
+  const bySku = strivenItemsBySku_();
+  let done = 0;
+  t.rows.filter(function (r) { return r['Set SKU?'] === true && !/^Set/.test(r['Status']); }).forEach(function (r) {
+    let status;
+    try {
+      const num = String(r['Item Number'] || '').trim(), list = bySku[sku_(num)] || [];
+      if (!num) status = 'Skipped: no Item Number';
+      else if (list.length !== 1) status = 'Skipped: Item Number ' + num + (list.length ? ' is on ' + list.length + ' Striven items' : ' not in Striven');
+      else {
+        const live = shopify_('query($id: ID!) { productVariant(id: $id) { id sku product { id } } }', { id: r['Variant ID'] }).productVariant;
+        if (!live) status = 'Skipped: variant no longer exists';
+        else if (String(live.sku || '').trim()) status = 'Skipped: already has SKU ' + live.sku;
+        else {
+          const res = shopify_('mutation($p: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $p, variants: $v) { userErrors { message } } }',
+            { p: live.product.id, v: [{ id: live.id, inventoryItem: { sku: num } }] }).productVariantsBulkUpdate;
+          if (res.userErrors.length) status = 'Error: ' + res.userErrors.map(function (e) { return e.message; }).join('; ');
+          else {
+            const back = shopify_('query($id: ID!) { productVariant(id: $id) { sku } }', { id: live.id }).productVariant;
+            status = back && sku_(back.sku) === sku_(num) ? 'Set to ' + num : 'Error: read-back shows "' + (back && back.sku) + '"';
+          }
+        }
+      }
+    } catch (e) { status = 'Error: ' + e.message; }
+    if (/^Set/.test(status)) done++;
+    updateRow_(t, r, { 'Status': status, 'Updated': new Date() });
+  });
+  log_('SKUs set in Shopify: ' + done + '.');
+  try { SpreadsheetApp.getUi().alert(done + ' SKU(s) set in Shopify. See the Status column.'); } catch (e) { /* run from editor */ }
+  return done;
 }
 
 

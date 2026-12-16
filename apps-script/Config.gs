@@ -94,6 +94,7 @@ const SHEETS = {
   NEW_CUSTOMERS: 'Created Customers',
   VARIANCE: 'Variance',
   ORDERS: 'Orders',
+  SKUS: 'SKU Suggestions',
   LOG: 'Log'
 };
 

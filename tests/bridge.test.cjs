@@ -83,7 +83,7 @@ function shopifyApi({ query, variables: v }) {
   if (query.includes('shop { name }')) return { data: { shop: { name: 'Classic Fireplace' }, productVariants: { nodes: [] } } };
   if (query.includes('productVariants(')) return { data: { productVariants: { nodes: shop.variants, pageInfo: { hasNextPage: false } } } };
   if (query.includes('productVariant(')) { const x = shop.variants.find(s => s.id === v.id); return { data: { productVariant: x && { id: x.id, sku: x.sku, price: x.price, compareAtPrice: x.compareAtPrice, product: { id: 'P', status: x.product.status } } } }; }
-  if (query.includes('productVariantsBulkUpdate')) { v.v.forEach(u => { shop.variants.find(s => s.id === u.id).price = u.price; shop.priceUpdates.push(u); }); return { data: { productVariantsBulkUpdate: { userErrors: [] } } }; }
+  if (query.includes('productVariantsBulkUpdate')) { v.v.forEach(u => { const x = shop.variants.find(s => s.id === u.id); if (u.price !== undefined) x.price = u.price; if (u.inventoryItem) x.sku = u.inventoryItem.sku; shop.priceUpdates.push(u); }); return { data: { productVariantsBulkUpdate: { userErrors: [] } } }; }
   if (query.includes('orders(')) return { data: { orders: { nodes: Object.values(shop.orders).filter(o => o.updatedAt >= v.q.match(/'(.+)'/)[1]), pageInfo: { hasNextPage: false } } } };
   if (query.includes('order(')) return { data: { order: shop.orders[v.id] || null } };
   if (query.includes('tagsAdd')) { shop.tags.push(v.t[0]); return { data: { tagsAdd: { userErrors: [] } } }; }
@@ -628,6 +628,33 @@ test('No SKU, longer Shopify name: the most specific Striven item of the same br
   data.itemsById[3] = { id: 3, number: '112668', name: 'Dome XL (112668)', manufacturer: 'Northwinds Marketing' }; data.itemsByName['dome xl'] = [3];
   assert.deepEqual(ctx.itemsByName_({ sku: '', name: 'Gozney Dome XL - Natural Gas / Black', title: 'Gozney Dome XL', vendor: 'Gozney' }, data), [], 'bare title not used when there is a variant');
   assert.deepEqual(ctx.itemsByName_({ sku: '', name: 'Gozney Dome XL', title: 'Gozney Dome XL', vendor: 'Gozney' }, data), [3], 'no variant: title still used');
+});
+
+test('A SKU added to the Shopify product after the order counts for that order', () => {
+  live(); order({ lineItems: { nodes: [{ sku: '', variant: { sku: 'FP-100' }, name: 'Some fireplace', currentQuantity: 1, taxable: true, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '2000' } } }] } });
+  ctx.syncOrders();
+  assert.equal(rows('Orders')[0].Status, 'DONE', rows('Orders')[0].Message);
+  assert.equal(striven.salesOrders[0].lineItems[0].item.id, 501);
+});
+
+test('SKU suggestions: blank-SKU variants get the Striven Item Number by name; ticked rows are set in Shopify, never overwriting', () => {
+  strivenBook.Striven_Items.data.push(['GAPBNCA1624', 42349, 'Arc XL Gas (BONE) (GAPBNCA1624)', 'BBQ - Propane', 1199.99, '', 'GOZNEY INC - US', 'GAPBNCA1624', ''],
+    ['GAPOBCA1624', 42350, 'Arc XL (OFF-BLACK) (GAPOBCA1624)', 'BBQ - Propane', 1199.99, '', 'GOZNEY INC - US', 'GAPOBCA1624', '']);
+  const v = (id, sku, title, ptitle) => ({ id: 'gid://shopify/ProductVariant/' + id, sku, title, price: '1199.99', product: { id: 'P', title: ptitle, vendor: 'Gozney', status: 'ACTIVE' } });
+  shop.variants = [v(1, '', 'Off Black', 'Gozney Arc XL Pizza Oven'), v(2, '', 'Bone', 'Gozney Arc XL Pizza Oven'), v(3, 'KEEP', 'Default Title', 'Gozney Thing')];
+  ctx.suggestSkus('gozney');
+  let r = rows('SKU Suggestions');
+  assert.equal(r.length, 2, 'variants that have a SKU are not listed');
+  assert.deepEqual([r[0].Variant, r[0]['Item Number'], r[0]['Found By']], ['Off Black', 'GAPOBCA1624', 'name — please check']);
+  assert.deepEqual([r[1].Variant, r[1]['Item Number']], ['Bone', ''], 'Bone: Striven name has "Gas", so no safe match');
+  setCell('SKU Suggestions', 0, 'Set SKU?', true);
+  setCell('SKU Suggestions', 1, 'Item Number', 'GAPBNCA1624'); setCell('SKU Suggestions', 1, 'Set SKU?', true);
+  ctx.pushSkus();
+  r = rows('SKU Suggestions');
+  assert.deepEqual(r.map(x => x.Status), ['Set to GAPOBCA1624', 'Set to GAPBNCA1624']);
+  assert.deepEqual(shop.variants.map(x => x.sku), ['GAPOBCA1624', 'GAPBNCA1624', 'KEEP']);
+  shop.variants[0].sku = 'OTHER'; setCell('SKU Suggestions', 0, 'Status', ''); ctx.pushSkus();
+  assert.equal(rows('SKU Suggestions')[0].Status, 'Skipped: already has SKU OTHER');
 });
 
 test('Shipping uses the Striven item Id (even with a blank Item Number) and names it in TEST mode', () => {
