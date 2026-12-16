@@ -27,6 +27,7 @@ const setCell = (n, rowIdx, h, v) => { const d = book[n].data; d[rowIdx + 1][d[0
 /* ---------- External services ---------- */
 let props, shop, striven, pages, calls, mails, triggers, tokenRequests, shopTokensUsed, hourly = [];
 function reset() {
+  if (typeof ctx !== 'undefined') ctx.STRIVEN_ITEM_ROWS_ = null;
   book = {};
   strivenBook = {
     Striven_Items: new Sheet('Striven_Items', [['ItemNumber', 'Id', 'ItemName', 'ItemCategory', 'Price', 'MAPPricing', 'Manufacturer', 'ManufacturePart', 'ItemsUPC'],
@@ -66,6 +67,11 @@ function fetch(url, opt = {}) {
     return opt.payload.client_secret === 'wrong' ? res(400, { error: 'invalid_client' }) : res(200, { access_token: 'tok', expires_in: 3600 });
   }
   if (url.endsWith('/admin/oauth/access_token')) { tokenRequests.push(opt.payload); return res(200, { access_token: 'client-token', expires_in: 86399 }); }
+  if (url.startsWith('https://api.striven.com/v2/reports/')) {
+    const page = Number((url.match(/pageIndex=(\d+)/) || [0, 0])[1]), all = striven.report || [];
+    if (striven.reportDown) return res(500, 'down');
+    return res(200, { totalRecords: all.length, pageSize: 2, pageIndex: page, nextPage: (page + 1) * 2 < all.length ? 'https://api.striven.com/v2/reports/KEY?pageIndex=' + (page + 1) : null, data: all.slice(page * 2, page * 2 + 2) });
+  }
   if (url.startsWith('https://api.striven.com') || url.startsWith('https://report.')) return strivenApi(opt.method, url, opt.payload && JSON.parse(opt.payload));
   if (url.startsWith('https://api.anthropic.com') || url.startsWith('https://results.anthropic.test')) return claudeApi(opt.method || 'get', url, opt.payload && JSON.parse(opt.payload), opt.headers || {});
   if (pages[url]) return res(200, pages[url]);
@@ -1056,6 +1062,24 @@ test('Tax check: Striven total vs Shopify total in the email', () => {
   ctx.syncOrders();
   assert.match(mails[0].htmlBody, /! Striven total \$2,050\.00 vs Shopify \$2,316\.50 \(-\$266\.50\) — check the tax on the sales order/);
   ctx.CONFIG.STRIVEN_WEB_URL = '';
+});
+
+test('Striven items come from the active-items report when its URL is in Script Properties (all pages); the tab otherwise', () => {
+  const tabItems = ctx.strivenItems_().length;
+  reset();
+  props.ItemsReport_API_KEY = 'https://api.striven.com/v2/reports/KEY';
+  striven.report = [
+    { ItemNumber: 'TRD-30-BESPOKE', Id: 1, ItemName: 'Traditional Bespoke 30', ItemCategory: 'Hearth', Price: 2399, MAPPricing: null, Manufacturer: 'Canned Heat Sales', ManufacturePart: null, ItemsUPC: null },
+    { ItemNumber: null, Id: 2, ItemName: 'No number', ItemCategory: 'Hearth', Price: 5, MAPPricing: null, Manufacturer: null, ManufacturePart: null, ItemsUPC: null },
+    { ItemNumber: 'FP-100', Id: 501, ItemName: 'Fireplace', ItemCategory: 'Hearth - Gas Fireplaces', Price: 2000, MAPPricing: 2199, Manufacturer: 'Napoleon', ManufacturePart: 'NZ-100', ItemsUPC: '0123' }];
+  const items = ctx.strivenItems_();
+  assert.equal(items.length, 3, 'all pages read');
+  assert.deepEqual([items[1].number, items[1].manufacturer, items[0].map], ['', '', null], 'nulls are blanks, not "null"');
+  assert.equal(calls.filter(u => u.includes('/v2/reports/')).length, 2);
+  ctx.strivenItems_(); assert.equal(calls.filter(u => u.includes('/v2/reports/')).length, 2, 'read once per run');
+  assert.ok(ctx.strivenItemsBySku_()['TRD-30-BESPOKE']);
+  reset(); props.ItemsReport_API_KEY = 'https://api.striven.com/v2/reports/KEY'; striven.reportDown = true;
+  assert.equal(ctx.strivenItems_().length, tabItems, 'report down: falls back to the tab');
 });
 
 console.log('TOTAL ' + passed + ' passed');

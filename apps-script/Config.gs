@@ -22,6 +22,7 @@ const SECRET_NAMES = {
   STRIVEN_CLIENT_SECRET: ['Striven_CLIENT_SECRET', 'STRIVEN_CLIENT_SECRET', 'CLIENT_SECRET'],
   STRIVEN_ACCESS_TOKEN: ['STRIVEN_ACCESS_TOKEN'],
   STRIVEN_BASE_URL: ['STRIVEN_BASE_URL'],
+  STRIVEN_ITEMS_REPORT: ['ItemsReport_API_KEY', 'ITEMS_REPORT_API_KEY', 'ItemsReport_API_URL'],   // full report URL (active items)
   ANTHROPIC_API_KEY: ['ANTHROPIC_API_KEY', 'CLAUDE_API_KEY']
 };
 
@@ -201,9 +202,39 @@ function readStriven_(tab) {
   return values.slice(1).map(function (v) { const o = {}; headers.forEach(function (h, j) { o[h] = v[j]; }); return o; });
 }
 
+/**
+ * Striven item rows. Read live from the active-items report when Script Property ItemsReport_API_KEY
+ * (the report URL) is set, following nextPage; otherwise, or if the report cannot be read, from the
+ * Striven_Items tab. Read once per run.
+ */
+var STRIVEN_ITEM_ROWS_ = null;   // cache for one run
+function strivenItemRows_() {
+  if (STRIVEN_ITEM_ROWS_) return STRIVEN_ITEM_ROWS_;
+  const url = secret_('STRIVEN_ITEMS_REPORT');
+  if (url) {
+    try {
+      const rows = [];
+      let next = url, pages = 0;
+      while (next && pages++ < 20) {
+        const res = UrlFetchApp.fetch(next, { muteHttpExceptions: true });
+        if (res.getResponseCode() !== 200) throw new Error('HTTP ' + res.getResponseCode());
+        const body = JSON.parse(res.getContentText());
+        (body.data || []).forEach(function (r) { const o = {}; Object.keys(r).forEach(function (k) { o[k] = r[k] === null ? '' : r[k]; }); rows.push(o); });
+        next = body.nextPage || '';
+        if (body.totalRecords && rows.length >= body.totalRecords) next = '';
+      }
+      if (!rows.length) throw new Error('report returned no items');
+      return (STRIVEN_ITEM_ROWS_ = rows);
+    } catch (e) {
+      log_('Striven items report could not be read (' + e.message + '); using the ' + CONFIG.STRIVEN_ITEMS_TAB + ' tab.');
+    }
+  }
+  return (STRIVEN_ITEM_ROWS_ = readStriven_(CONFIG.STRIVEN_ITEMS_TAB));
+}
+
 /** All Striven items (including those with a blank Item Number). */
 function strivenItems_() {
-  return readStriven_(CONFIG.STRIVEN_ITEMS_TAB).map(function (r) {
+  return strivenItemRows_().map(function (r) {
     return {
       id: Number(pick_(r, ['Id', 'ItemId', 'ItemID', 'Item ID'])), number: String(pick_(r, ['ItemNumber', 'Item Number'])),
       name: String(pick_(r, ['ItemName', 'Item Name', 'Name'])), category: String(pick_(r, ['ItemCategory', 'Item Category', 'Category'])).trim(),
