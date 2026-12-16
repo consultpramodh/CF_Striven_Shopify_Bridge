@@ -628,6 +628,12 @@ test('No SKU, longer Shopify name: the most specific Striven item of the same br
   data.itemsById[3] = { id: 3, number: '112668', name: 'Dome XL (112668)', manufacturer: 'Northwinds Marketing' }; data.itemsByName['dome xl'] = [3];
   assert.deepEqual(ctx.itemsByName_({ sku: '', name: 'Gozney Dome XL - Natural Gas / Black', title: 'Gozney Dome XL', vendor: 'Gozney' }, data), [], 'bare title not used when there is a variant');
   assert.deepEqual(ctx.itemsByName_({ sku: '', name: 'Gozney Dome XL', title: 'Gozney Dome XL', vendor: 'Gozney' }, data), [3], 'no variant: title still used');
+
+  data.itemsById[4] = { id: 4, number: 'AM1985', name: 'Dome (Gen 2) Stand (AM1985)', manufacturer: 'GOZNEY INC - US' };
+  const cover = { sku: '', name: 'Gozney Dome gen 2 Stand Cover', title: 'Gozney Dome gen 2 Stand Cover', vendor: 'Gozney' };
+  assert.deepEqual(ctx.itemsByName_(cover, data), [], 'a stand cover is not the stand');
+  data.itemsById[5] = { id: 5, number: 'AM1979', name: 'Dome (Gen 2) & XL & Stand Cover - Natural (AM1979)', manufacturer: 'GOZNEY INC - US' };
+  assert.deepEqual(ctx.itemsByName_(Object.assign({}, cover, { name: 'Gozney Dome Gen 2 XL Stand Cover Natural', title: 'Gozney Dome Gen 2 XL Stand Cover Natural' }), data), [5]);
 });
 
 test('A SKU added to the Shopify product after the order counts for that order', () => {

@@ -631,17 +631,23 @@ function itemsByName_(l, data) {
  * Returns the single most specific item, or all items tied for most specific (then the line stops for a decision);
  * nothing when the best Striven name covers less than 60% of the Shopify name's words.
  */
+/** Words that say what kind of thing a product is: a Striven item must have each one the Shopify product title has. */
+const ACCESSORY_WORDS_ = ['cover', 'covers', 'bag', 'mantel', 'door', 'stand', 'peel', 'kit', 'tray', 'rack', 'arch', 'booster', 'gloves', 'cutter', 'server', 'scraper',
+  'rocker', 'tongs', 'thermometer', 'basket', 'grid', 'drawer', 'drawers', 'bin', 'case', 'lid', 'brush', 'trim', 'screen', 'guard', 'windguard', 'burner', 'battery'];
+
 function itemsWithinName_(l, data) {
   const vendor = nameKey_(l.vendor).split(' ')[0];
   if (!vendor) return [];   // without a brand on the Shopify line, too loose to be safe
   const have = {};
   [l.name, l.title, l.vendor].forEach(function (n) { nameKey_(n).split(' ').forEach(function (w) { if (w) have[w] = true; }); });
+  const kinds = nameKey_(l.title || l.name).split(' ').filter(function (w) { return ACCESSORY_WORDS_.indexOf(w) !== -1; });
   let best = [], bestLen = 1;   // at least 2 words besides the brand
   Object.keys(data.itemsById).forEach(function (id) {
     const it = data.itemsById[id];
     if (nameKey_(it.manufacturer).split(' ')[0] !== vendor) return;
     const words = nameKey_(it.name).split(' ').filter(function (w, i, a) { return w && w !== vendor && a.indexOf(w) === i; });
     if (words.length < bestLen || !words.every(function (w) { return have[w]; })) return;
+    if (kinds.some(function (k) { return words.indexOf(k) === -1; })) return;   // "Stand Cover" is not the "Stand"
     if (words.length > bestLen) { best = []; bestLen = words.length; }
     best.push(it.id);
   });
